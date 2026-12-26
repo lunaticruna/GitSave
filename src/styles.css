@@ -1,0 +1,272 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #f6f3ec;
+  --color-paper-2: #ece6d9;
+  --color-paper-3: #ddd5c4;
+  --color-ink: #2b2f36;
+  --color-ink-2: #5b6470;
+  --color-ink-3: #8a919c;
+  --color-accent: #0f8b8d;
+  --color-accent-dark: #0b6a6c;
+  --color-accent-soft: #dff1f0;
+  --color-amber: #d98c2b;
+  --color-amber-soft: #fbeedb;
+  --color-rose: #c94f5d;
+  --color-rose-soft: #fae3e5;
+  --color-olive: #6b8e23;
+  --color-olive-soft: #eef3dd;
+  --color-sky: #3b82c4;
+  --color-sky-soft: #e3edf8;
+  --font-sans: "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: Consolas, "Cascadia Mono", "SFMono-Regular", Menlo, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: var(--color-accent-soft);
+}
+
+/* 滚动条 */
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--color-paper-3);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--color-ink-3);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* 按钮 */
+.btn {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-paper-3 bg-white px-3 py-1.5 text-[13px] font-medium text-ink transition-colors select-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-50;
+}
+.btn:hover:not(:disabled) {
+  @apply border-accent bg-accent-soft;
+}
+.btn:focus-visible,
+.chip:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.btn-primary {
+  @apply border-accent bg-accent text-white;
+}
+.btn-primary:hover:not(:disabled) {
+  @apply border-accent-dark bg-accent-dark;
+}
+.btn-danger {
+  @apply border-rose bg-white text-rose;
+}
+.btn-danger:hover:not(:disabled) {
+  @apply bg-rose-soft border-rose;
+}
+.btn-ghost {
+  @apply border-transparent bg-transparent text-ink-2;
+}
+.btn-ghost:hover:not(:disabled) {
+  @apply bg-paper-2 border-transparent text-ink;
+}
+.btn-sm {
+  @apply px-2 py-1 text-[12px] rounded-md;
+}
+.btn-icon {
+  @apply h-7 w-7 p-0 rounded-md;
+}
+
+.chip {
+  @apply inline-flex items-center gap-1 rounded-full border border-paper-3 bg-white px-2.5 py-0.5 text-[12px] text-ink-2 cursor-pointer transition-colors select-none;
+}
+.chip:hover {
+  @apply border-accent text-accent bg-accent-soft;
+}
+.chip-on {
+  @apply border-accent bg-accent text-white;
+}
+
+.input {
+  @apply w-full rounded-md border border-paper-3 bg-white px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-3;
+}
+.input:focus {
+  @apply border-accent outline-none ring-2 ring-accent/20;
+}
+
+/* 窗口 */
+.window {
+  @apply flex min-h-0 flex-col overflow-hidden rounded-xl border border-paper-3 bg-[#fffdf9] shadow-[0_8px_24px_rgba(43,47,54,0.08)];
+}
+.window-focused {
+  @apply border-accent/60 shadow-[0_10px_28px_rgba(15,139,141,0.18)];
+}
+.win-title {
+  @apply flex h-9 shrink-0 items-center gap-2 border-b border-paper-2 bg-paper-2/70 px-3 text-[12.5px] font-semibold text-ink-2;
+}
+.win-title .win-actions {
+  @apply ml-auto flex items-center gap-1;
+}
+
+/* 卡片 */
+.card {
+  @apply rounded-lg border border-paper-3 bg-white p-3;
+}
+.callout {
+  @apply rounded-lg border-l-4 px-3 py-2 text-[13px];
+}
+.callout-ok {
+  @apply border-olive bg-olive-soft text-ink;
+}
+.callout-warn {
+  @apply border-amber bg-amber-soft text-ink;
+}
+.callout-info {
+  @apply border-sky bg-sky-soft text-ink;
+}
+.callout-danger {
+  @apply border-rose bg-rose-soft text-ink;
+}
+
+/* 真实软件模式下的英文按钮：可点击查看中文解释 */
+.term-real {
+  @apply inline-flex items-center gap-1 rounded-md border border-dashed border-accent/60 bg-accent-soft/60 px-2 py-0.5 text-[12.5px] font-medium text-accent-dark cursor-help;
+}
+.term-real:hover {
+  @apply bg-accent-soft;
+}
+.term-info {
+  @apply ml-0.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-[10px] text-accent-dark opacity-70;
+}
+.term-info:hover,
+.term-info:focus-visible {
+  @apply bg-accent text-white opacity-100 outline-none;
+}
+.term-pop {
+  @apply absolute left-0 top-full z-50 mt-1 w-64 rounded-md border border-paper-3 bg-white p-2 text-[12px] font-normal text-ink shadow-lg;
+}
+
+/* Diff */
+.diff-add {
+  @apply bg-olive-soft/70 text-ink;
+}
+.diff-del {
+  @apply bg-rose-soft/70 text-ink;
+}
+.diff-ctx {
+  @apply text-ink-2;
+}
+.diff-no {
+  @apply w-9 shrink-0 select-none pr-2 text-right text-[11px] text-ink-3;
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+/* 头像 */
+.avatar {
+  @apply inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full;
+}
+
+/* 空间关系条高亮 */
+@keyframes zone-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(15, 139, 141, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 10px rgba(15, 139, 141, 0);
+  }
+}
+.zone-flash {
+  animation: zone-pulse 0.9s ease-out 3;
+  border-color: var(--color-accent) !important;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.fade-up {
+  animation: fade-up 0.25s ease-out both;
+}
+
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* 打印速查表 */
+@media print {
+  body {
+    background: #fff;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-area {
+    position: static !important;
+    overflow: visible !important;
+    height: auto !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .print-area * {
+    visibility: visible;
+  }
+}
+
+/* 键盘可达 */
+[role="button"] {
+  cursor: pointer;
+}
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
