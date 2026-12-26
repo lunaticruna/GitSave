@@ -59,7 +59,7 @@ export function GitClientWindow() {
   const remotePr = w.remote.pullRequests.find((p) => p.head === repo.HEAD && p.state === 'open');
 
   const doCommit = () => {
-    g.commit(summary);
+    g.commit([summary.trim(), desc.trim()].filter(Boolean).join('\n\n'));
     setSummary('');
     setDesc('');
   };
@@ -109,13 +109,13 @@ export function GitClientWindow() {
       <div className="@container flex h-full min-h-[420px] flex-col">
         {/* 顶栏：Current Repository / Current Branch / 同步按钮 */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 bg-[#2f3a45] px-3 py-1.5 text-[12px] text-white">
-          <span className="flex items-center gap-1.5 rounded bg-white/10 px-2 py-0.5" title="Current Repository">
+          <span className="flex items-center gap-1.5 rounded bg-white/10 px-2 py-0.5 @max-[460px]:w-full" title="Current Repository">
             <GitBranch size={12} /> {w.remote.exists ? `${w.remote.owner}/${w.remote.name}` : repo.initialized ? '待办清单（未发布）' : '未建立档案室'}
           </span>
           {repo.initialized && (
             <div className="relative">
               <button type="button" className="flex items-center gap-1.5 rounded bg-white px-2 py-0.5 font-semibold text-ink" onClick={() => setMenu(menu === 'branch' ? null : 'branch')} aria-expanded={menu === 'branch'} data-testid="current-branch">
-                <GitBranch size={12} className="text-accent" /> Current Branch: <span className="font-mono">{repo.HEAD}</span> <span className="text-[10px]">▾</span>
+                <GitBranch size={12} className="text-accent" /> {g.settings.uiMode === 'novice' ? '切换或新建 · Current Branch' : 'Current Branch'}: <span className="max-w-[15ch] truncate font-mono" title={repo.HEAD}>{repo.HEAD}</span> <span className="text-[10px]">▾</span>
               </button>
               {menu === 'branch' && (
                 <div className="absolute left-0 top-full z-30 mt-1 w-72 rounded-md border border-paper-3 bg-white p-2 text-ink shadow-lg" data-testid="branch-menu">
@@ -129,7 +129,7 @@ export function GitClientWindow() {
                   <div className="my-1 border-t border-paper-2" />
                   <div className="mb-1 text-[11px] font-semibold text-ink-3">新建路线（Branch）</div>
                   <form
-                    className="flex gap-1"
+                    className="flex gap-1 [&_input]:min-w-0 [&_button]:shrink-0"
                     onSubmit={(e) => {
                       e.preventDefault();
                       g.createBranch(branchName);
@@ -152,7 +152,7 @@ export function GitClientWindow() {
           {repo.initialized && (
             <div className="relative ml-auto flex items-center gap-1">
               <button type="button" className="rounded bg-white/10 px-2 py-0.5 hover:bg-white/20" onClick={() => setMenu(menu === 'merge' ? null : 'merge')} aria-expanded={menu === 'merge'}>
-                Branch ▾
+                {g.settings.uiMode === 'novice' ? '合并与变基 · Branch' : 'Branch'} ▾
               </button>
               {menu === 'merge' && (
                 <div className="absolute right-0 top-full z-30 mt-1 w-80 rounded-md border border-paper-3 bg-white p-2 text-ink shadow-lg" data-testid="branch-actions">
@@ -221,7 +221,7 @@ export function GitClientWindow() {
 
         <div className="flex min-h-0 flex-1 flex-col @md:flex-row">
           {/* 左：Changes + 提交框 */}
-          <div className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col border-b border-paper-2 @md:border-b-0 @md:border-r">
+          <div className="flex min-h-[340px] min-w-0 flex-1 basis-0 flex-col overflow-auto border-b border-paper-2 @md:border-b-0 @md:border-r">
             <div className="flex shrink-0 items-center gap-2 border-b border-paper-2 bg-paper-2/40 px-3 py-1.5 text-[12px] font-semibold">
               <Eye size={13} /> Changes <span className="text-ink-3">({syncList.length})</span>
               {inProgress && <span className="ml-auto text-rose">合并进行中</span>}
@@ -269,7 +269,7 @@ export function GitClientWindow() {
                   </div>
                 )}
 
-                <ul className="min-h-0 flex-1 overflow-auto p-1.5" data-testid="changes-list">
+                <ul className="min-h-24 flex-1 overflow-auto p-1.5" data-testid="changes-list">
                   {syncList.length === 0 && <li className="px-2 py-4 text-center text-[12px] text-ink-3">没有改动。改点文件、保存后，它们会出现在这里。</li>}
                   {syncList.map((s) => {
                     const staged = !!s.staged && !s.conflicted;
@@ -318,9 +318,9 @@ export function GitClientWindow() {
                       {cs.staged.map((s) => s.path).join('、')}
                     </div>
                   )}
-                  <div className="mb-1.5 rounded bg-paper-2/60 px-2 py-1 text-[10.5px] leading-snug text-ink-2" data-testid="staging-note">
+                  <div className="mb-1.5 rounded bg-paper-2/60 px-2 py-1 text-[12px] text-ink-2" data-testid="staging-note"><details><summary className="cursor-pointer">勾选后又改了文件，会存哪一版？</summary>
                     这里的勾选 = 把文件的<strong>当前版本</strong>放进准备区（相当于命令行 <span className="font-mono">git add</span>）：之后再编辑的内容会单独留在工作台，存档只收准备区里的版本。
-                    <span className="text-ink-3"> GitHub Desktop 的勾选则是“提交时收进文件的最新内容”，不会保留较早的版本。</span>
+                    <span className="text-ink-3"> GitHub Desktop 的勾选则是“提交时收进文件的最新内容”，不会保留较早的版本。</span></details>
                   </div>
                   <input className="input mb-1.5" placeholder="Summary（必填）：这次存档做了什么" value={summary} onChange={(e) => setSummary(e.target.value)} maxLength={72} aria-label="存档说明" data-testid="commit-summary" />
                   <textarea className="input mb-1.5" rows={2} placeholder="Description（可选）" value={desc} onChange={(e) => setDesc(e.target.value)} aria-label="存档描述" />

@@ -5,7 +5,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto('./');
 });
 
-test('第 3 章：只上传部分改动（只勾选两份修改），第三份留在工作台；三级提示按需展开', async ({ page }) => {
+test('第 3 章：只提交部分改动（只勾选两份修改），第三份留在工作台；三级提示按需展开', async ({ page }) => {
   await enterChapter(page, 'ch03');
   const chat = page.getByRole('region', { name: 'AI 助手' });
   await chat.getByRole('button', { name: /只看未完成任务/ }).click();
@@ -74,15 +74,15 @@ test('时间回溯：回到上一步能撤销一次提交', async ({ page }) => 
   const editor = page.getByRole('region', { name: '编辑器' });
   await editor.getByRole('button', { name: /style.css/ }).first().click();
   const ta = page.getByTestId('editor-textarea');
-  await ta.fill('/* 改动 */');
+  await ta.fill((await ta.inputValue()).replace('#fffaf0', '#eef5ff'));
   await editor.getByRole('button', { name: /^保存/ }).click();
-  await ta.fill('/* 改动2 */');
+  await ta.fill((await ta.inputValue()).replace('#eef5ff', '#ddffed'));
   await editor.getByRole('button', { name: /^保存/ }).click();
   await readAll(page);
   await advance(page, 3);
   const git = page.getByRole('region', { name: '存档管理器' });
   await expect(git).toBeVisible();
-  await git.getByTestId('stage-style.css').check();
+  for (const file of ['style.css', 'app.js', 'index.html']) await git.getByTestId('stage-' + file).check();
   await git.getByTestId('commit-summary').fill('可以添加和删除任务了');
   await git.getByTestId('commit-button').click();
   await expectToast(page, '已创建');
@@ -95,6 +95,7 @@ test('重开本章与清空进度都需要确认，清空后回到序章', async
   await enterChapter(page, 'ch06');
   await expect(page.getByText('第 06 章', { exact: false }).first()).toBeVisible();
   await page.getByRole('button', { name: '重开本章' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '确认重开' }).click();
   await expectToast(page, '重开本章');
   await page.getByRole('button', { name: '设置' }).click();
   await page.getByTestId('clear-progress').click();

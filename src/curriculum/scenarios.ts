@@ -26,7 +26,7 @@ function withProject(w: World, n: number): World {
 
 import type { World } from '@/engine/types';
 
-export const SCENARIOS: Record<string, ScenarioDef> = {
+const PRACTICE: Record<string, ScenarioDef> = {
   'save-vs-commit': {
     id: 'save-vs-commit',
     title: 'Save 还是 Commit？',
@@ -233,7 +233,7 @@ export const SCENARIOS: Record<string, ScenarioDef> = {
   },
 };
 
-export const SCENARIO_LIST = Object.values(SCENARIOS);
+export const SCENARIO_LIST = Object.values(PRACTICE);
 
 export const DRILL_CHALLENGE: ScenarioDef = {
   id: 'drill-challenge',
@@ -254,3 +254,6 @@ export const DRILL_CHALLENGE: ScenarioDef = {
   done: (w) => typeof w.flags.drillDone === 'number' && (w.flags.drillDone as number) >= 4,
   hint: '左侧 ⚡ 按钮 → 事故演练 → 四种各做一次',
 };
+
+// 事故挑战有独立入口，与自由沙盒共用启动和验收逻辑。
+export const SCENARIOS: Record<string, ScenarioDef> = { ...PRACTICE, [DRILL_CHALLENGE.id]: DRILL_CHALLENGE };

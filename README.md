@@ -6,7 +6,13 @@
 
 > 纯静态前端。玩家无须安装 Git、登录 GitHub 或提供任何密钥；只操作虚拟文件，不访问你的真实工程。
 
-## 快速开始（Windows PowerShell）
+## 在 Windows 上试玩
+
+收到单文件版 `GitSave.html` 后，用 Edge 或 Chrome 直接打开即可。无需安装开发工具。浏览器会在本地保存进度，换浏览器或移动文件可能读不到原来的进度。
+
+如果要自己制作单文件版，在项目目录安装依赖后运行 `npm run build:offline`，将生成的 `dist-offline/GitSave.html` 发给朋友即可。常规部署仍然使用 `npm run build` 生成的 `dist/`。
+
+## 开发环境（Windows PowerShell）
 
 ```powershell
 # 1. 进入项目目录
@@ -34,7 +40,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1   # 生产构建并
 
 **如何直接进入「如果现在停电了？」演练？**
 
-- 随时点击左上角的 **「⚡ 如果现在停电了？」** 按钮（或底部任务栏的「⚡ 停电预测」）。侧栏是非阻塞的，可以固定观察。
+- 随时点击左上角的 **「⚡ 如果现在停电了？」** 按钮。侧栏是非阻塞的，可以固定观察。
 - 在侧栏里切到 **「🧪 事故演练」** 标签，选择 *停电重启 / 换电脑 / AI 改坏 / 朋友视角* 之一：**先猜一下 → 模拟出事 → 看看实际结果 → 回到演练前**。演练在隔离副本上进行，不会破坏主进度。
 - 想用预设的"危险状态"练习：顶部 **章节地图 → ⚡ 事故挑战 → 进入事故挑战沙盒**。
 
@@ -42,15 +48,16 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1   # 生产构建并
 
 - 右上角 **⚙ 设置 → 清空进度**（会展示影响范围并再次确认）。进度保存在浏览器 localStorage 中，清空后回到序章。
 - 只想重练某一章：右侧剧情面板底部 **「重开本章」**（从章首快照重新开始）。
-- **「回到上一步」** 是教学用的时间回溯，真实 Git 没有这个按钮。
+- **「回到上一步」** 会同时恢复项目和任务进度，真实 Git 没有这个按钮。刷新页面会清空回溯记录。
+- **「继续剧情」** 可以从沙盒回到离开时的章节，找回原先的文件和未保存的输入。四类事故要分别查看结果才会计入挑战进度。
 
 **哪些行为与真实 Git / GitHub Desktop 不同？** 见文末 [已知模拟限制](#已知模拟限制与真实-git--github-desktop-的差异)。
 
 ## 玩法概览
 
 - **三种语言模式**随时切换：新手（生活语言）→ 中英对照 → 真实软件（英文按钮，点 ⓘ 看中文解释）。
-- **首屏**直接呈现待办应用、AI 聊天窗口和一个能完成的小任务。按剧情解锁文件管理器、编辑器、存档管理器（GitHub Desktop 风格）、GitHub 网页、历史图、图鉴。
-- **固定空间关系**：上方是 GitHub 云端，下方是电脑；电脑内从左到右：工作台 → 准备区 → 本地历史。重要操作后高亮变化区域，并指出一处容易误解的"没变"的区域。
+- **首屏**从「运行应用」开始。宽屏并排显示当前任务的两个窗口，窄屏用标签切换窗口。右上角的「任务」可以收起或展开任务面板。按剧情解锁文件管理器、编辑器、存档管理器（GitHub Desktop 风格）、GitHub 网页、历史图、图鉴。
+- **存档位置**随课程逐步显示。Push 会把存档副本从下方的电脑送到上方的 GitHub。Fetch 只更新「上次查到的云端」，Pull 还会把更新整合到本地路线。
 - **⚡ 停电侧栏**：每次编辑、保存、暂存、提交、同步、切换路线、撤销或朋友操作后即时重算，结论都带"结果 + 文件/存档名 + 原因 + 可选行动"。检查只读，按钮只定位操作，执行前由你确认。
 - **三种模式**：剧情（15 章：序章 + 01–13 + 毕业挑战）、自由沙盒（带目标的场景）、事故挑战。
 - **图鉴**随进度解锁，可搜索、重播动画，含"程序员会怎么做"的命令（不要求背诵）。**随机辨析练习**覆盖 Save/Commit、Push/Pull、Fetch/Pull、Clone/Pull、Branch/Fork、Merge/Rebase、Pull/PR、Issue/PR、Restore/Revert、Commit/Release，每题都能进沙盒实际操作验证。
@@ -90,8 +97,11 @@ npm run verify     # typecheck + test + build
 
 ```powershell
 npx playwright install chromium
-$env:PW_CHANNEL = ""; npx playwright test   # 或不设置，按需
+$env:PW_CHANNEL = "chromium"
+npx playwright test
 ```
+
+还可以用环境变量 `PW_EXECUTABLE_PATH` 指向本机的 Chromium 可执行文件。设置后会优先使用该路径。
 
 ## 部署到 GitHub Pages
 
@@ -101,18 +111,19 @@ $env:PW_CHANNEL = ""; npx playwright test   # 或不设置，按需
 
 也可以手动：`npm run build` 后把 `dist/` 目录发布到任意静态托管。默认 `base: './'`，支持子路径。
 
-## 实际测试结果（本机，Windows + 本机 Chrome）
+## 本次回归验证（Linux + Chromium）
 
 | 项目 | 结果 |
 |---|---|
 | `npm run typecheck` | 通过 |
-| `npm test`（Vitest） | 53 个用例全部通过：引擎与预测器 29、store 流程 8、全章节通关 16（15 章 + 防连点） |
-| `npm run build` | 通过（单文件 JS 约 700 KB，gzip 约 226 KB） |
-| `npm run e2e`（Playwright） | 30 个用例全部通过 |
+| `npm test`（Vitest） | 86 个用例通过，包含引擎、预测器、会话隔离与全章节通关 |
+| `npm run build` | 通过，默认生成静态站点 |
+| `npm run e2e`（Playwright） | 43 个用例通过 |
+| `npm run build:offline` | 在断网的 Chromium 中直接打开本地 HTML，验证待办应用、刷新恢复和第 5 章上传 |
 
 Playwright 覆盖：首屏与运行、停电侧栏只读、三种语言模式、刷新恢复、小屏切换窗口、第 5 章选错 Pull 的真实反馈、第 3 章只上传部分改动、第 4 章预测 vs 换机实际恢复、时间回溯、重开本章与清空进度、事故演练四步、全部 15 章进入冒烟、朋友无权访问私有项目（授权前后对照）、毕业挑战（Clone → 读委托 → Pull → 随机暂停）、第 10 章冲突全流程（推送被拒 → 拉取冲突 → 冲突文件不可勾选 → 决定 → 完成合并）、第 11 章删除按钮真实报错 → Revert 抵消指定存档。
 
-**未验证**：Firefox / Safari / 移动端真机、macOS / Linux 上的 Playwright 运行、GitHub Pages 的实际发布（工作流已提供，未对外推送）。
+新增回归覆盖了小屏切换、编辑器滚动、方向动画、切换电脑、重复答题和事故挑战。浏览器用例使用模拟视口。本次未在 Windows、macOS、手机真机、Firefox 或 Safari 上复测，也未部署线上站点。
 
 ## 已知模拟限制与真实 Git / GitHub Desktop 的差异
 

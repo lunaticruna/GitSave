@@ -5,10 +5,10 @@ import { AnimatePresence, motion } from 'motion/react';
 export function Toasts() {
   const toasts = useGame((s) => s.ui.toasts);
   return (
-    <div className="pointer-events-none fixed bottom-16 right-[360px] z-[60] flex w-[360px] flex-col gap-2 max-[1100px]:right-4" aria-live="polite">
+    <div className="pointer-events-none fixed bottom-32 right-[360px] z-[60] flex w-[min(360px,90vw)] flex-col gap-2 max-[1100px]:right-4" aria-live="polite">
       <AnimatePresence>
         {toasts.map((t) => (
-          <motion.div key={t.id} role="status" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className={`callout pointer-events-auto shadow-md ${t.tone === 'ok' ? 'callout-ok' : t.tone === 'warn' ? 'callout-warn' : 'callout-info'}`}>
+          <motion.div key={t.id} role="status" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className={`callout pointer-events-none shadow-md ${t.tone === 'ok' ? 'callout-ok' : t.tone === 'warn' ? 'callout-warn' : 'callout-info'}`}>
             <span className="flex items-start gap-2">
               <span className="mt-0.5">{t.tone === 'ok' ? <Check size={14} /> : t.tone === 'warn' ? <AlertTriangle size={14} /> : <Info size={14} />}</span>
               <span>{t.text}</span>

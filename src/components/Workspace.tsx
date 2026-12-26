@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useGame, ALL_WINDOWS } from '@/store/game';
 import { PreviewWindow } from './windows/PreviewWindow';
 import { ChatWindow } from './windows/ChatWindow';
@@ -11,9 +11,8 @@ import { EncyclopediaWindow } from './windows/EncyclopediaWindow';
 import { QuizWindow } from './windows/QuizWindow';
 import { CheatSheetWindow } from './windows/CheatSheetWindow';
 import { WINDOW_META } from './ui/Window';
-import type { WindowId } from '@/curriculum';
+import { CHAPTERS, type WindowId } from '@/curriculum';
 
-const WEIGHT: Record<WindowId, number> = { preview: 5, chat: 4, editor: 6, explorer: 5, git: 7, github: 8, history: 6, encyclopedia: 8, quiz: 6, cheatsheet: 8 };
 const RENDER: Record<WindowId, ReactNode> = {
   preview: <PreviewWindow />,
   chat: <ChatWindow />,
@@ -39,22 +38,38 @@ function useNarrow() {
   return narrow;
 }
 
-const SPAN_CLASS: Record<number, string> = { 12: 'sm:col-span-12', 7: 'sm:col-span-7', 5: 'sm:col-span-5', 4: 'sm:col-span-4', 6: 'sm:col-span-6', 8: 'sm:col-span-8', 3: 'sm:col-span-3' };
-
 export function Workspace() {
   const windows = useGame((s) => s.windows);
   const focused = useGame((s) => s.focused);
   const focus = useGame((s) => s.openWindow);
   const narrow = useNarrow();
   const open = ALL_WINDOWS.filter((id) => windows[id]);
-  const effective = open.includes(focused) ? open : [focused, ...open.filter((id) => id !== focused)];
-  const shown = narrow ? effective.slice(0, 1) : effective;
-  const n = shown.length;
-  // 列宽只取决于打开了哪些窗口（不随焦点变化），避免“点一下窗口就变布局”吞掉第一次点击
-  const ranked = [...shown].sort((a, b) => WEIGHT[b] - WEIGHT[a]);
-  const big = ranked[0];
-  const spans = n <= 1 ? [12] : n === 2 ? (shown[0] === big ? [7, 5] : [5, 7]) : n === 3 ? shown.map((id) => (id === big ? 6 : 3)) : shown.map(() => 6);
-  if (n === 0) {
+  const active = open.includes(focused) ? focused : open[0];
+  const chapter = useGame((s) => s.progress.chapter);
+  const step = useGame((s) => s.progress.step);
+  const sandbox = useGame((s) => s.mode === 'sandbox');
+  const desktop = useRef<HTMLDivElement>(null);
+  // Focus inside an already visible window must never shift the pointer's target
+  // between pointerdown and click. Only navigation from outside reveals a row.
+  const pointerFocus = useRef<WindowId | null>(null);
+  const tabs = useRef<HTMLDivElement>(null);
+  // Keep every open app mounted (including the preview iframe). Pair the task's
+  // tools by CSS order only, so changing focus cannot move a button mid-click.
+  const requested: WindowId[] = sandbox ? ['git','history'] : CHAPTERS[chapter]?.steps[step]?.open ?? [];
+  const ordered = [...new Set([...requested, ...open])].filter(id => windows[id]);
+  const layout = ordered.join(',');
+  useLayoutEffect(() => {
+    const panel = desktop.current?.querySelector<HTMLElement>('[data-pane="' + active + '"]');
+    const clickedHere = pointerFocus.current === active;
+    pointerFocus.current = null;
+    if (panel && desktop.current && !clickedHere) {
+      const container = desktop.current;
+      const row = panel.offsetTop - parseFloat(getComputedStyle(container).paddingTop);
+      container.scrollTop = row;
+    }
+    tabs.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [active, layout, narrow, chapter, step]);
+  if (!open.length) {
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-center text-ink-2">
         <div>
@@ -67,20 +82,32 @@ export function Workspace() {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {narrow && open.length > 1 && (
-        <div className="flex flex-wrap gap-1 border-b border-paper-2 bg-paper-2/40 px-2 py-1" role="tablist" aria-label="切换窗口">
+        <div ref={tabs} className="flex shrink-0 gap-1 overflow-x-auto whitespace-nowrap px-2 py-1 [&>button]:shrink-0" role="tablist" aria-label="切换窗口">
           {open.map((id) => (
-            <button key={id} type="button" role="tab" aria-selected={id === shown[0]} className={`chip ${id === shown[0] ? 'chip-on' : ''}`} onClick={() => focus(id)}>
+            <button key={id} type="button" role="tab" aria-selected={id === active} className={`chip ${id === active ? 'chip-on' : ''}`} onClick={() => focus(id)}>
               {WINDOW_META[id].icon} {WINDOW_META[id].title}
             </button>
           ))}
         </div>
       )}
-      <div className="grid min-h-0 flex-1 grid-cols-12 gap-2 overflow-auto p-2" style={{ gridAutoRows: n > 3 ? 'minmax(300px, 1fr)' : 'minmax(0, 1fr)' }}>
-        {shown.map((id, i) => (
-          <div key={id} className={`col-span-12 min-h-0 min-w-0 ${narrow ? '' : SPAN_CLASS[spans[i]]}`}>
-            {RENDER[id]}
-          </div>
-        ))}
+      <div ref={desktop} className="desktop-grid" data-single={narrow}
+        data-welcome={!narrow && open.length === 2 && windows.preview && windows.chat}>
+        {open.map((id) => {
+          const index = ordered.indexOf(id);
+          const full = !narrow && index % 2 === 0 && index === ordered.length - 1;
+          return (
+            <div key={id} className="desktop-pane" data-pane={id} hidden={narrow && id !== active}
+              onMouseDown={() => {
+                if (focused !== id) {
+                  pointerFocus.current = id;
+                  focus(id);
+                }
+              }}
+              style={{order:index, gridColumn:full ? '1 / -1' : undefined}}>
+              {RENDER[id]}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

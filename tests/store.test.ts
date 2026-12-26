@@ -44,7 +44,9 @@ describe('序章流程', () => {
     g().continueStory();
     expect(g().progress.step).toBe(2);
     g().openFile('index.html');
-    g().editBuffer('index.html', g().world.machines.home.repo!.worktree['index.html'].replace('待办清单', '我的作品'));
+    g().editBuffer('index.html', g().world.machines.home.repo!.worktree['index.html'].replace('<title>待办清单', '<title>网页标题'));
+    expect(g().progress.stepDone).toBe(false);
+    g().editBuffer('index.html', g().world.machines.home.repo!.worktree['index.html'].replace('>待办清单</h1>', '>我的作品</h1>'));
     expect(g().progress.stepDone).toBe(true);
     g().continueStory();
     expect(g().progress.step).toBe(3);
@@ -54,7 +56,9 @@ describe('序章流程', () => {
     expect(g().progress.stepDone).toBe(true);
     g().continueStory();
     expect(g().progress.step).toBe(4);
+    g().run();
     g().saveFile();
+    expect(g().progress.stepDone).toBe(false);
     g().run();
     expect(g().progress.stepDone).toBe(true);
     expect(g().concepts).toContain('save');
@@ -119,14 +123,14 @@ describe('第 2 章：第一次提交', () => {
 
   it('保存两次 → 提交 → 历史 → 三段事故 → 验收', () => {
     g().openFile('style.css');
-    g().editBuffer('style.css', g().world.machines.home.repo!.worktree['style.css'] + '\n/* a */');
+    g().editBuffer('style.css', g().world.machines.home.repo!.worktree['style.css'].replace('#fffaf0', '#eef5ff'));
     g().saveFile();
-    g().editBuffer('style.css', g().world.machines.home.repo!.worktree['style.css'] + '\n/* b */');
+    g().editBuffer('style.css', g().world.machines.home.repo!.worktree['style.css'].replace('#eef5ff', '#ddffed'));
     g().saveFile();
     expect(g().progress.stepDone).toBe(true);
     advance();
     expect(g().progress.step).toBe(1);
-    g().stage(['style.css']);
+    g().stage(['style.css', 'index.html', 'app.js']);
     expect(g().progress.stepDone).toBe(false);
     g().commit('可以添加和删除任务了');
     expect(g().progress.stepDone).toBe(true);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Save, Play, X, FileCode, Circle } from 'lucide-react';
 import { Window } from '../ui/Window';
 import { useActiveWorld } from '../utils';
@@ -21,6 +21,7 @@ export function EditorWindow() {
   const dirty = open ? unsavedBuffers(m).includes(open) : false;
   const tabs = Object.keys(m.editor.buffers);
   const otherDirty = (f: string) => unsavedBuffers(m).includes(f);
+  const gutter = useRef<HTMLDivElement>(null);
   const [caret, setCaret] = useState(0);
   const lines = buffer?.split('\n').length ?? 0;
 
@@ -28,12 +29,13 @@ export function EditorWindow() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        if (open) saveFile(open);
+        if (open && dirty) saveFile(open);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, saveFile]);
+  }, [open, dirty, saveFile]);
+  useEffect(() => setCaret(0), [open]);
 
   return (
     <Window
@@ -71,10 +73,14 @@ export function EditorWindow() {
           </div>
         )}
         {open && buffer !== undefined ? (
-          <div className="relative flex min-h-0 flex-1">
+          <div className="relative flex min-h-0 flex-1" key={open}>
+            <div ref={gutter} className="mono w-11 shrink-0 overflow-hidden border-r border-paper-2 bg-paper-2/30 py-2 pr-2 text-right text-ink-3 select-none" aria-hidden>
+              {Array.from({length:lines}, (_, i) => <div key={i}>{i+1}</div>)}
+            </div>
             <textarea
-              className="mono absolute inset-0 z-10 resize-none bg-transparent px-3 py-2 text-transparent caret-ink selection:bg-accent/30 focus:outline-none"
-              style={{ caretColor: '#2b2f36' }}
+              className="mono min-w-0 flex-1 resize-none px-3 py-2 text-ink selection:bg-accent/30"
+              wrap="off"
+              onScroll={(e) => { if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop; }}
               value={buffer}
               onChange={(e) => {
                 editBuffer(open, e.target.value);
@@ -85,14 +91,6 @@ export function EditorWindow() {
               aria-label={`编辑 ${open}`}
               data-testid="editor-textarea"
             />
-            <div className="mono pointer-events-none absolute inset-0 overflow-hidden px-3 py-2 whitespace-pre" aria-hidden>
-              {buffer.split('\n').map((l, i) => (
-                <div key={i} className="flex">
-                  <span className="diff-no">{i + 1}</span>
-                  <span className="whitespace-pre">{l || ' '}</span>
-                </div>
-              ))}
-            </div>
           </div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-ink-3">
@@ -115,10 +113,10 @@ export function EditorWindow() {
               </span>
               {dirty ? (
                 <span className="flex items-center gap-1 text-amber">
-                  <Circle size={9} fill="currentColor" /> 未保存的输入：只在编辑器里，还没写进文件
+                  <Circle size={9} fill="currentColor" /> 未保存 · Ctrl+S 写入文件
                 </span>
               ) : (
-                <span className="text-olive">✓ 已保存：文件里就是这版内容</span>
+                <span className="text-olive">✓ 已保存</span>
               )}
               <span className="text-ink-3">磁盘文件：{disk === undefined ? '不存在' : '存在'}</span>
             </>

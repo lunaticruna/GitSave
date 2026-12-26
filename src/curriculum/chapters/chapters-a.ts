@@ -2,10 +2,16 @@
 import type { ChapterDef } from '../types';
 import { C, T } from '../cond';
 import { createWorld, commitAll, newMachine } from '@/engine/world';
-import { buildProject } from '@/data/project';
+import { buildProject, readTitle, DEFAULT_TITLE } from '@/data/project';
 import { activeMachine, unsavedBuffers } from '@/engine/predictor';
 
 const V1 = buildProject();
+
+function background(css: string) {
+  // 只看这次练习中 :root 的背景变量，忽略注释、空格和十六进制字母大小写。
+  const root = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/:root\s*\{([^}]*)\}/)?.[1];
+  return root?.match(/--bg\s*:\s*([^;]+)/)?.[1].trim().toLowerCase();
+}
 
 export const PROLOGUE: ChapterDef = {
   id: 'prologue',
@@ -26,7 +32,7 @@ export const PROLOGUE: ChapterDef = {
         { who: 'ai', text: '我把待办应用做好了：index.html、style.css、app.js 三个文件。点「▶ 运行」试试！' },
       ],
       task: '点击预览窗口里的「▶ 运行应用」，看看 AI 做出来的待办应用。',
-      hints: ['预览窗口就在工作台最左边', '窗口顶部工具栏有一个 ▶ 按钮', '点击「▶ 运行应用」，应用会出现在预览区域'],
+      hints: ['先找到「待办应用预览」窗口', '清单插画下方有绿色的运行按钮', '点击「▶ 运行应用」，应用会出现在预览区域'],
       open: ['preview'],
       done: C.run(),
       success: '应用跑起来了。这就是你的“作品”。',
@@ -45,23 +51,32 @@ export const PROLOGUE: ChapterDef = {
       id: 'p3', title: '改标题', objective: '在编辑器里修改文件内容',
       dialogue: [{ who: 'ai', text: '想不想把标题改成你喜欢的？打开 index.html，找到 <h1 id="app-title">，把里面的文字改掉。先不用保存。' }],
       task: '打开 index.html，把 <h1 id="app-title"> 里的标题改成你喜欢的名字（先不要保存）。',
-      hints: ['在编辑器左边的文件列表里点 index.html', '找到 <h1 id="app-title">待办清单</h1>，改中间的文字', '直接在编辑器里打字即可；标签上会出现一个圆点 ●'],
+      hints: ['在文件管理器或编辑器起始页点 index.html', '找到 <h1 id="app-title">待办清单</h1>，改中间的文字', '直接在编辑器里打字即可；标签上会出现一个圆点 ●'],
       open: ['editor'],
-      done: C.edit('index.html'),
-      wrong: [{ when: C.save('index.html'), text: '保存也可以。不过这一步我们先不保存，等会儿看看“没保存”会发生什么。' }],
+      done: (w, e) => {
+        if (e.type !== 'edit' || e.file !== 'index.html') return false;
+        const title = readTitle(activeMachine(w).editor.buffers).trim();
+        return !!title && title !== DEFAULT_TITLE;
+      },
+      wrong: [{
+        when: (w, e) => e.type === 'edit' && e.file === 'index.html' &&
+          !activeMachine(w).editor.buffers['index.html']?.includes('<title>待办清单</title>'),
+        text: '上面的 <title> 只改浏览器标签。往下找 <h1 id="app-title">，那里的文字才会显示在应用里。',
+      }],
       success: '编辑器标签上出现了圆点 ●：你有还没保存的输入。',
     },
     {
       id: 'p4', title: '先猜一下：如果现在停电了？', objective: '预测未保存输入的命运',
-      dialogue: [{ who: 'friend', text: '等等，你先别保存。要是现在停电，重启后你刚打的标题还在吗？' }],
+      dialogue: [{ who: 'friend', text: '想象一下，刚改完标题，还没来得及按 Ctrl+S 就停电了。' }],
       question: {
-        id: 'p4', prompt: '如果现在停电、重启电脑，你刚输入的新标题还在吗？', options: ['还在，我明明已经打字了', '不在，输入还没保存'], answer: 1, allowAny: true,
-        explain: '只在编辑器里输入的内容还没写进文件。重启后，文件里仍是上一次保存的标题。',
+        id: 'p4', prompt: '假设新标题还没保存，突然停电重启后它还在吗？', options: ['还在，我明明已经打字了', '不在，输入还没保存'], answer: 1, allowAny: true,
+        explain: '重启后文件里只剩上一次保存的标题。如果你已经按过 Ctrl+S，新标题就留下来了。',
       },
-      task: '点击左上角的「⚡ 如果现在停电了？」，展开「突然停电」那一段，看看依据。',
+      task: '先选一个答案，再点左上角的「⚡ 如果现在停电了？」，看「突然停电」的依据。',
       hints: ['⚡ 按钮固定在窗口左上角', '点开后找到「突然停电，重启这台电脑」', '看第一句结论和它给出的“依据”'],
       open: ['preview'],
-      done: C.blackout('power'),
+      track: T.when(C.blackout('power'), T.set('sawPower')),
+      done: (w) => !!w.flags.sawPower && !!w.flags['answered:p4'],
       success: '结论写了“依据”：编辑器标签上有圆点的文件才有未保存输入。预测只读，不会替你保存。',
       concepts: [],
     },
@@ -71,8 +86,12 @@ export const PROLOGUE: ChapterDef = {
       task: '保存 index.html（Ctrl+S 或「保存」按钮；如果刚才已经保存过就不用再保存），然后重新运行应用。',
       hints: ['编辑器工具栏有「保存」按钮', '保存后标签上的圆点会消失', '再点一次 ▶ 运行应用，看标题变没变'],
       open: ['editor', 'preview'],
-      track: T.when(C.run(), T.set('p5ran')),
-      done: (w) => !!w.flags.p5ran && !unsavedBuffers(activeMachine(w)).includes('index.html') && (activeMachine(w).repo?.worktree['index.html'] ?? '') !== V1['index.html'],
+      done: (w, e) => {
+        if (e.type !== 'run' || unsavedBuffers(activeMachine(w)).includes('index.html')) return false;
+        const title = readTitle(activeMachine(w).lastRun?.files ?? {}).trim();
+        return !!title && title !== DEFAULT_TITLE;
+      },
+      wrong: [{ when: C.run(), text: '先把 <h1 id="app-title"> 里的新标题保存到 index.html，再运行应用。' }],
       success: '保存后文件变了，运行的应用标题也变了。',
       concepts: ['save'],
       animation: 'save',
@@ -192,11 +211,19 @@ export const CH02: ChapterDef = {
         { who: 'ai', text: '咱们先改一下背景色，看看文件是怎么变的。' },
         { who: 'friend', text: '等等，改之前我想先弄清楚：改了还能回来吗？' },
       ],
-      task: '在编辑器里打开 style.css，把 --bg: #fffaf0; 改成别的颜色并保存；再改一次并保存。',
-      hints: ['编辑器左侧文件列表里点 style.css', '找到第一行的 --bg: #fffaf0;，改成比如 #eef5ff', '改完按 Ctrl+S；再改成另一个颜色再保存一次'],
+      task: '打开 style.css，找到 --bg: #fffaf0;。把 #fffaf0 改为 #eef5ff，按 Ctrl+S；再改为 #ddffed，重新保存。',
+      hints: ['从文件管理器或编辑器起始页点 style.css', '第二行是背景颜色，只替换 # 开头的部分，保留分号', '换一次颜色，就按一次 Ctrl+S。重复保存同一个颜色不算变化'],
       open: ['editor'],
-      track: T.when(C.save('style.css'), T.count('s1saves')),
+      track: T.when(C.save('style.css'), (w) => {
+        const color = background(activeMachine(w).repo?.worktree['style.css'] ?? '');
+        const valid = color && (globalThis.CSS?.supports?.('color', color) ?? /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(color));
+        w.flags.bgUnchanged = !valid || color === (w.flags.lastBg ?? background(V1['style.css']));
+        if (!color || w.flags.bgUnchanged) return;
+        w.flags.lastBg = color;
+        w.flags.s1saves = Number(w.flags.s1saves ?? 0) + 1;
+      }),
       done: C.flagGte('s1saves', 2),
+      wrong: [{ when: C.and(C.save('style.css'), C.flag('bgUnchanged')), text: '这次没有检测到新的颜色。试试把第二行改成 --bg: #ddffed; 再保存。' }],
       success: '文件里只剩最后一次的颜色——上一次的被覆盖了。这就是为什么需要“存档”。',
     },
     {
@@ -206,11 +233,16 @@ export const CH02: ChapterDef = {
         { who: 'friend', text: '上次改完，连添加按钮都按不动了。咱们能留一份现在能用的版本吗？' },
         { who: 'guide', text: '打开存档管理器：勾选改动的文件，写一句说明，点「创建存档」。' },
       ],
-      task: '打开存档管理器，勾选改动的文件，说明写「可以添加和删除任务了」，点「创建存档」。',
-      hints: ['任务栏 → 存档管理器；Changes 里勾上 style.css', '下方 Summary 输入框写一句说明', '点「创建存档」；注意看空间关系条：变化的是“准备区”和“本地历史”，云端没变'],
+      task: '首次存档要带上整个应用。勾选 index.html、style.css、app.js，说明写「可以添加和删除任务了」，点「创建存档」。',
+      hints: ['在存档管理器的 Changes 列表，勾选网页 index.html、样式 style.css 和逻辑 app.js', '下方 Summary 输入框写一句说明', '点「创建存档」；注意看空间关系条：变化的是“准备区”和“本地历史”，云端没变'],
       open: ['git'],
-      done: C.commit(),
+      done: C.commit((w, e) => {
+        const r = activeMachine(w).repo!;
+        const files = r.commits[e.id].files;
+        return ['index.html', 'style.css', 'app.js'].every((p) => files[p] && files[p] === r.worktree[p]);
+      }),
       wrong: [
+        { when: C.commit(), text: '还没有存下完整应用。看看 Changes 里哪份最新内容没收进去，勾选遗漏的文件再提交一次即可。' },
         { when: C.save(), text: '保存只是写进文件。要留一份能找回的版本，用存档管理器的「创建存档」。' },
         { when: C.stage(), text: '放进准备区只是“挑选”，还要点「创建存档」才会进入历史。' },
       ],
@@ -222,7 +254,7 @@ export const CH02: ChapterDef = {
       id: 's3', title: '查看历史', objective: '认识 History',
       dialogue: [{ who: 'guide', text: '每个存档都记在「历史」里，带着你写的说明。' }],
       task: '打开「历史」窗口，找到刚才的存档。',
-      hints: ['任务栏 → 历史', '历史图里有一个节点 #1', '点它能看到说明和文件'],
+      hints: ['任务栏 → 历史', '找到历史图里最新的节点', '点它能看到说明和文件'],
       open: ['history'],
       done: C.openWindow('history'),
     },
@@ -233,7 +265,7 @@ export const CH02: ChapterDef = {
       hints: ['点左上角 ⚡ 按钮', '侧栏里三段可以分别展开', '三段都点开一次，右侧会打勾'],
       track: T.sawSection(),
       done: (w) => ['power', 'ai', 'disk'].every((s) => String(w.flags.sawSections ?? '').split(',').includes(s)),
-      success: '重启：存档还在。AI 改坏：可以回到 #1。换电脑：云端还没有项目，#1 找不回来。',
+      success: '重启：存档还在。AI 改坏：可以找回刚才记录的三个文件。换电脑：云端还没有项目，存档找不回来。',
     },
     {
       id: 's5', title: '验收', objective: '能指出哪个动作创建可命名的历史记录',
@@ -260,7 +292,7 @@ export const CH03: ChapterDef = {
   buildWorld: () => {
     const w = createWorld();
     w.machines.home.repo = { ...w.machines.home.repo!, initialized: true };
-    commitAll(w, w.machines.home, '可以添加和删除任务了', 'player', buildProject({ title: '我的待办清单' }));
+    commitAll(w, w.machines.home, '可以添加和删除任务了', 'player', buildProject({ title: '我的待办清单', filterSlot: true }));
     w.aiOffers = ['filter-sneaky', 'explain-status'];
     w.flags.requiredActions = 'add,complete,delete';
     return w;
@@ -275,7 +307,7 @@ export const CH03: ChapterDef = {
       task: '在聊天窗口点「➕ 请添加：只看未完成任务」。',
       hints: ['打开聊天窗口', '点「➕ 请添加：只看未完成任务」', 'AI 会回复“改了 3 个文件”'],
       open: ['chat'],
-      done: C.aiRequest('filter-sneaky'),
+      done: C.and(C.aiRequest('filter-sneaky'), C.worktreeContains('app.js', 'currentFilter')),
       success: 'AI 说改了 3 个文件。它说的都对吗？去存档管理器看看。',
     },
     {
@@ -295,8 +327,14 @@ export const CH03: ChapterDef = {
       task: '只勾选 app.js 和 style.css（index.html 不要勾），说明写「增加只看未完成功能」，创建存档。',
       hints: ['只勾 app.js 和 style.css，index.html 保持不勾（勾选 = 放进准备区）', 'Summary 里写说明', '点「创建存档」'],
       open: ['git'],
-      done: C.commit((_w, e) => e.files.length === 2 && !e.files.includes('index.html') && e.files.includes('app.js') && e.files.includes('style.css')),
-      wrong: [{ when: C.commit((w, e) => e.files.includes('index.html') && !(w.machines.home.repo?.commits[e.id]?.files['index.html'] ?? '').includes('我的待办清单')), text: '这次存档把标题修改也收进去了。可以继续，也可以用「回到上一步」重来。' }],
+      done: C.commit((w, e) => {
+        const r = activeMachine(w).repo!;
+        const files = r.commits[e.id].files;
+        return e.files.length === 2 && e.files.includes('app.js') && e.files.includes('style.css')
+          && files['index.html']?.includes('class="filters"') && files['index.html'].includes('我的待办清单')
+          && files['app.js']?.includes('currentFilter') && r.worktree['index.html'] !== files['index.html'];
+      }),
+      wrong: [{ when: C.commit((w, e) => e.files.includes('index.html') && !(w.machines.home.repo?.commits[e.id]?.files['index.html'] ?? '').includes('我的待办清单')), text: '这次存档把标题修改也收进去了。用「回到上一步」撤回这次提交，取消勾选 index.html 再提交。' }],
       concepts: ['stage'],
       animation: 'stage',
       success: '存档里只有两份修改；index.html 的标题改动仍留在工作台（Changes 里还在）。',
@@ -314,12 +352,12 @@ export const CH03: ChapterDef = {
       dialogue: [{ who: 'ai', text: '最后一个挑战：准备区里的版本和工作台最新版本，可能不是同一份。' }],
       question: { id: 'ch03q2', prompt: '先把 style.css 的版本 A 放进准备区，再改成 B 并保存。存档会收进哪一版？', options: ['A（准备区里的）', 'B（最新的）', '两版都收'], answer: 0, explain: '存档只记录准备区里的版本；后来编辑的 B 留在工作台。' },
       task: '实际做一遍：改 style.css → 勾选它（放进准备区）→ 再改一次并保存 → 创建存档 → 在历史里点开存档，看它收进的是哪一版。',
-      hints: ['编辑器里改 style.css 任意一行并保存', '存档管理器里勾选 style.css（此时准备区是 A）', '再改一次并保存，然后创建存档；历史里点开 #2 看 style.css'],
+      hints: ['编辑器里改 style.css 任意一行并保存', '存档管理器里勾选 style.css（此时准备区是 A）', '再改一次并保存，然后创建存档；历史里点开最新存档看 style.css'],
       open: ['editor', 'git'],
       done: C.commit((w, e) => e.files.includes('style.css') && (w.machines.home.repo?.commits[e.id]?.files['style.css'] ?? '') !== (w.machines.home.repo?.worktree['style.css'] ?? '')),
       concepts: ['stage'],
       animation: 'stage',
-      success: '存档只记录了准备区里的 A；B 仍在工作台，文件显示为“准备区已修改 · 工作台有新修改”。',
+      success: '存档只记录了准备区里的 A；B 仍在工作台，Changes 里仍能看到 style.css。',
       summary: 'AI 改了什么，用 Diff 看；存什么，用勾选（Stage）挑。下一章：新电脑上怎么是空的？',
     },
   ],
@@ -350,7 +388,8 @@ export const CH04: ChapterDef = {
       question: { id: 'ch04q', prompt: '如果你现在换一台电脑登录 GitHub，能下载到这个项目吗？', options: ['能，GitHub 上有', '不能，它还没上传到 GitHub'], answer: 1, explain: '存档只在你电脑里。云端还没有项目。' },
       task: '打开停电侧栏的「换电脑」一段，看看依据，然后回答。',
       hints: ['点左上角 ⚡', '展开「硬盘坏了，换一台电脑」', '依据写的是“GitHub 上还没有这个项目”'],
-      done: (w, e) => e.type === 'blackout' && e.section === 'disk' && !!w.flags['answered:ch04q'],
+      track: T.when(C.blackout('disk'), T.set('sawDisk')),
+      done: C.and(C.flag('sawDisk'), C.flag('answered:ch04q')),
     },
     {
       id: 's2', title: '验证：换机', objective: '亲眼看到本地存档没有自动上网',
@@ -380,8 +419,8 @@ export const CH04: ChapterDef = {
       task: '再切换到新电脑，在存档管理器点「Clone repository」取得项目，然后运行应用。',
       hints: ['切到新电脑', '存档管理器 → Clone repository', '取得后点 ▶ 运行应用'],
       open: ['git'],
-      track: T.all(T.when(C.clone(), T.set('s4clone')), T.when(C.run(), T.set('s4run'))),
-      done: (w) => !!w.flags.s4clone && !!w.flags.s4run && w.at === 'other',
+      track: T.when(C.clone(), T.set('s4clone')),
+      done: (w, e) => !!w.flags.s4clone && w.at === 'other' && e.type === 'run',
       concepts: ['clone'],
       animation: 'clone',
       success: '项目连同 2 个存档一起回来了。注意：待办数据是空的——它存在旧电脑的浏览器里。',

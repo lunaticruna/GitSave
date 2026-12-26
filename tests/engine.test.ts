@@ -132,6 +132,8 @@ describe('同步方向', () => {
     const pulled = pullFromRemote(repo(w), w.remote, 'player', meta(w));
     expect(pulled.kind).toBe('ff');
     if (pulled.kind !== 'ff') return;
+    expect(friendCommit?.seq).toBe(3);
+    expect(w.seq).toBe(3);
     expect(pulled.repo.worktree['app.js']).toContain('// fix');
     expect(pulled.repo.commits[pulled.commit.id]).toBeTruthy();
     expect(friendCommit).toBeTruthy();
@@ -254,6 +256,7 @@ describe('分支、合并、变基、回退', () => {
     expect(rebased.kind).toBe('ok');
     if (rebased.kind !== 'ok') return;
     expect(rebased.commits.map((c) => c.message)).toEqual(['我的功能', '我的功能2']);
+    expect(new Set(rebased.commits.map((c) => c.seq)).size).toBe(2);
     expect(new Set(rebased.commits.map((c) => c.id)).has(featureId)).toBe(false);
     expect(headCommit(rebased.repo)!.files['README.md']).toBe(merged.commit.files['README.md']);
     expect(headCommit(rebased.repo)!.files['app.js']).toBe(merged.commit.files['app.js']);

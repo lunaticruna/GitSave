@@ -112,8 +112,9 @@ function makeCommit(
   parents: string[],
   meta: Meta,
 ): { repo: RepoState; commit: Commit } {
-  const id = hashStr([message, parents.join(','), author, meta.time, meta.seq, hashFiles(files)].join('|'));
-  const commit: Commit = { id, seq: meta.seq, message, author, time: meta.time, parents, files: { ...files } };
+  const seq = meta.nextSeq();
+  const id = hashStr([message, parents.join(','), author, meta.time, seq, hashFiles(files)].join('|'));
+  const commit: Commit = { id, seq, message, author, time: meta.time, parents, files: { ...files } };
   return { repo: { ...repo, commits: { ...repo.commits, [id]: commit } }, commit };
 }
 
@@ -811,11 +812,20 @@ export interface SyncState {
   diverged: boolean;
 }
 
+/** 新路线尚无上游时，共同祖先可由其他已查到的云端路线取得。 */
+export function outgoingCommits(repo: RepoState, branch = repo.HEAD): Commit[] {
+  const upstream = repo.tracking[`${ORIGIN}/${branch}`];
+  const commits = commitsBetween(repo, upstream ?? null, repo.branches[branch] ?? null);
+  if (upstream) return commits;
+  const known = new Set(Object.values(repo.tracking).flatMap((id) => [...reachable(repo, id)]));
+  return commits.filter((c) => !known.has(c.id));
+}
+
 export function syncState(repo: RepoState, branch = repo.HEAD): SyncState {
   const trackingId = repo.tracking[`${ORIGIN}/${branch}`] ?? null;
   const localId = repo.branches[branch] ?? null;
   const hasUpstream = !!repo.upstream[branch] || !!trackingId;
-  const ahead = commitsBetween(repo, trackingId, localId).length;
+  const ahead = outgoingCommits(repo, branch).length;
   const behind = commitsBetween(repo, localId, trackingId).length;
   return { ahead, behind, trackingId, hasUpstream, diverged: ahead > 0 && behind > 0 };
 }
