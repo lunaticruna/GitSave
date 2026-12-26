@@ -1,5 +1,7 @@
 // 序章 · 01 · 02 · 03 · 04
 import type { ChapterDef } from '../types';
+import type { World } from '@/engine/types';
+import { hashFiles } from '@/engine/hash';
 import { C, T } from '../cond';
 import { createWorld, commitAll, newMachine } from '@/engine/world';
 import { buildProject, readTitle, DEFAULT_TITLE } from '@/data/project';
@@ -100,6 +102,31 @@ export const PROLOGUE: ChapterDef = {
   ],
 };
 
+const CH01_TITLE = '我的待办清单';
+
+// 旧存档把拼错的变量用在注册监听器时，预览加载就报错。仅替换原版教学脚本，
+// 保留玩家改过的文件、编辑器草稿、待办数据和关卡进度。
+export function restoreChapterOne(w: World, step: number) {
+  const m = activeMachine(w);
+  const repo = m.repo;
+  if (!repo || repo.initialized || step > 1) return;
+  const js = repo.worktree['app.js'];
+  if (!js?.includes('todoList.addEventListener(')) return;
+  const fixed = buildProject({ title: CH01_TITLE, dark: true, brokenComplete: true })['app.js'];
+  const legacy = fixed.replace('list.addEventListener(', 'todoList.addEventListener(')
+    .replace('todoList.map(', 'todos.map(');
+  if (js !== legacy) return;
+  repo.worktree['app.js'] = fixed;
+  if (m.editor.buffers['app.js'] === legacy) m.editor.buffers['app.js'] = fixed;
+  const run = m.lastRun;
+  if (run?.files?.['app.js'] === legacy) {
+    run.files['app.js'] = fixed;
+    run.hash = hashFiles(run.files);
+    run.actions = {};
+  }
+  w.flags.s2fix = true;
+}
+
 export const CH01: ChapterDef = {
   id: 'ch01',
   title: '怎么连添加按钮都坏了',
@@ -108,11 +135,11 @@ export const CH01: ChapterDef = {
   unlockWindows: ['explorer', 'git'],
   buildWorld: () => {
     const w = createWorld();
-    const files = buildProject({ dark: true, brokenAdd: true, title: '我的待办清单' });
+    const files = buildProject({ dark: true, brokenAdd: true, title: CH01_TITLE });
     w.machines.home.repo = { ...w.machines.home.repo!, worktree: files, index: {} };
     w.machines.home.repo.initialized = false;
     w.flags.chapterFiles = JSON.stringify(files);
-    w.aiOffers = ['fix-add', 'explain-status'];
+    w.aiOffers = ['explain-status'];
     w.flags.requiredActions = 'add,complete,delete';
     return w;
   },
@@ -126,19 +153,26 @@ export const CH01: ChapterDef = {
       task: '运行应用，先切换深色模式看看，然后试着添加一条任务。',
       hints: ['预览窗口 → ▶ 运行应用', '在输入框里打字，点「添加」', '看预览底部的红色错误提示：Cannot read properties of null'],
       open: ['preview'],
-      track: T.all(T.when(C.preview('add', false), T.set('s1fail')), T.when(C.test('fail'), T.set('s1recorded'))),
+      track: T.all(
+        T.when(C.preview('add', false), (w) => {
+          w.flags.s1fail = true;
+          w.aiOffers = ['fix-add', 'explain-status'];
+        }),
+        T.when(C.test('fail'), T.set('s1recorded')),
+        T.when(C.aiRequest('fix-add'), T.set('s2fix')),
+      ),
       done: C.preview('add', false),
       success: '点「添加」没反应，应用报错了。预览下方的测试记录会把这次内容标记为“失败”。',
     },
     {
       id: 's2', title: '让 AI 再修一次', objective: '体验“越修越乱”',
       dialogue: [{ who: 'ai', text: '咦，我这边是好的呀……让我修修看。你在聊天里叫我。' }],
-      task: '在聊天窗口点「🛠 添加按钮没反应，请修好它」，然后重新运行，试试「完成」按钮。',
+      task: '请 AI 修好「添加」。如果已经请它修过，直接点「运行应用」。添加一条待办，再点它右边的「完成」。这一关要找出新故障。',
       hints: ['聊天窗口里有几个快捷按钮，点「🛠 添加按钮没反应」', 'AI 改完文件后，再点 ▶ 运行应用', '先添加一条任务，再点它右边的「完成」'],
       open: ['chat', 'preview'],
       track: T.when(C.aiRequest('fix-add'), T.set('s2fix')),
       done: (w, e) => !!w.flags.s2fix && e.type === 'preview' && e.action === 'complete' && !e.ok,
-      success: '添加好了，但「完成」又坏了：AI 越改越乱。现在我们手里没有一份“能用的版本”。',
+      success: '你找到了新故障！「添加」修好了，「完成」却坏了。这一步已经通过。接下来，去找找之前能用的版本。',
     },
     {
       id: 's3', title: '找旧文件', objective: '发现文件已被覆盖',
