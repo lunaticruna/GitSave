@@ -830,8 +830,13 @@ export function syncState(repo: RepoState, branch = repo.HEAD): SyncState {
   return { ahead, behind, trackingId, hasUpstream, diverged: ahead > 0 && behind > 0 };
 }
 
-/** 工作台里“已跟踪文件”的当前内容（不含未跟踪与被忽略的文件），用于版本指纹与测试记录 */
+/** 建仓前用实际运行的三个文件区分版本。建仓后只跟踪可进入存档的文件。 */
 export function versionFiles(repo: RepoState): FileMap {
+  if (!repo.initialized) {
+    return Object.fromEntries(['index.html', 'style.css', 'app.js']
+      .filter(path => repo.worktree[path] !== undefined)
+      .map(path => [path, repo.worktree[path]]));
+  }
   const head = headFiles(repo);
   const out: FileMap = {};
   for (const p of new Set([...Object.keys(head), ...Object.keys(repo.index)])) {

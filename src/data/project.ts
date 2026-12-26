@@ -13,7 +13,7 @@ export interface ProjectVariant {
   keepInput?: boolean;
   /** index.html 把输入框 id 改掉，而 app.js 没跟上 → 添加按钮报错 */
   brokenAdd?: boolean;
-  /** app.js 引用了不存在的变量 → 点完成/删除时报错 */
+  /** 第 1 章的故意故障只在点击「完成」时触发，不能中断应用初始化 */
   brokenComplete?: boolean;
   /** 删除时把要保留的项过滤掉了 */
   deleteBug?: boolean;
@@ -45,7 +45,7 @@ export function detectVariant(files: FileMap): ProjectVariant {
     clearDone: html.includes('confirm-bar') ? 'undo' : html.includes('clear-done-btn') ? 'v1' : 'none',
     envComment: js.includes('TODO: 从 .env'),
     brokenAdd: html.includes('id="task-input"'),
-    brokenComplete: js.includes('todoList.addEventListener'),
+    brokenComplete: js.includes('todoList.map(') || js.includes('todoList.addEventListener('),
   };
 }
 
@@ -254,16 +254,16 @@ h1 { font-size: 24px; margin: 0 0 16px; }
 function appJs(v: ProjectVariant): string {
   const extraElements = v.dark ? `const themeBtn = document.getElementById('theme-btn');\n` : '';
   const load = v.filter && v.filter !== 'none' ? `const todos = currentFilter === 'open' ? loadTodos().filter((t) => !t.done) : loadTodos();` : `const todos = loadTodos();`;
-  const listTarget = v.brokenComplete ? 'todoList' : 'list';
+  const completeSource = v.brokenComplete ? 'todoList' : 'todos';
   let listHandler: string;
   if (v.filter === 'bug') {
-    listHandler = `${listTarget}.addEventListener('click', (e) => {
+    listHandler = `list.addEventListener('click', (e) => {
   const btn = e.target.closest('button');
   if (!btn) return;
   const id = Number(btn.dataset.id);
   let todos = loadTodos();
   if (btn.dataset.gsAction === 'complete') {
-    todos = todos.map((t) => (t.id === id ? { ...t, done: !t.done } : t));
+    todos = ${completeSource}.map((t) => (t.id === id ? { ...t, done: !t.done } : t));
     saveTodos(todos);
     // 只更新这一行的样式，不重新渲染整个列表
     const li = btn.closest('li');
@@ -278,13 +278,13 @@ function appJs(v: ProjectVariant): string {
 });`;
   } else {
     const del = v.breakDelete ? 'todos = removeTodo(todos, id);' : v.deleteBug ? 'todos = todos.filter((t) => t.id === id);' : 'todos = todos.filter((t) => t.id !== id);';
-    listHandler = `${listTarget}.addEventListener('click', (e) => {
+    listHandler = `list.addEventListener('click', (e) => {
   const btn = e.target.closest('button');
   if (!btn) return;
   const id = Number(btn.dataset.id);
   let todos = loadTodos();
   if (btn.dataset.gsAction === 'complete') {
-    todos = todos.map((t) => (t.id === id ? { ...t, done: !t.done } : t));
+    todos = ${completeSource}.map((t) => (t.id === id ? { ...t, done: !t.done } : t));
   } else if (btn.dataset.gsAction === 'delete') {
     ${del}
   }

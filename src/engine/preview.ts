@@ -15,6 +15,7 @@ const BOOTSTRAP = (todosJson: string) => `(function () {
   window.__todoStore = store;
   try { Object.defineProperty(window, 'localStorage', { value: store, configurable: true, writable: true }); } catch (e) {}
   var lastError = null;
+  var finishPending = null;
   function showError(msg) {
     var box = document.getElementById('__gs_error');
     if (!box) {
@@ -39,12 +40,20 @@ const BOOTSTRAP = (todosJson: string) => `(function () {
     var t = ev.target;
     var btn = t && t.closest ? t.closest('[data-gs-action]') : null;
     if (!btn) return;
+    // Each click owns its result. Flush the previous action before the next
+    // click can reset its error or change the list again.
+    if (finishPending) finishPending();
     var action = btn.getAttribute('data-gs-action');
     var before = mem['todos'];
     lastError = null;
-    setTimeout(function () {
+    var finish = function () {
+      if (finishPending !== finish) return;
+      finishPending = null;
       send({ type: 'action', action: action, ok: !lastError, error: lastError, todos: mem['todos'] || null, changed: before !== mem['todos'] });
-    }, 60);
+    };
+    finishPending = finish;
+    // The default action of clicking Add submits the form after click dispatch.
+    setTimeout(finish, 0);
   }, true);
 })();`;
 

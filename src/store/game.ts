@@ -42,6 +42,7 @@ import { activeMachine, remoteHasCommit, unsavedBuffers } from '@/engine/predict
 import { applyDisaster, describeSnapshot, drillItems, itemOutcome, type DrillItem, type DrillKind, type DrillOutcome } from '@/engine/drill';
 import { newMachine, say, meta } from '@/engine/world';
 import { AI_PROMPTS } from '@/curriculum/prompts';
+import { restoreChapterOne } from '@/curriculum/chapters/chapters-a';
 import { CHAPTERS, SCENARIOS, type ActionEvent, type ChapterDef, type StepDef, type WindowId } from '@/curriculum';
 import { GLOSSARY_MAP } from '@/data/glossary';
 import type { UiMode } from '@/data/labels';
@@ -1459,6 +1460,14 @@ export const useGame = create<GameStore>()(
     {
       name: 'gitsave-save-v1',
       version: 1,
+      merge: (saved, current) => {
+        const state = { ...current, ...(saved as Partial<GameStore>) };
+        const story = state.mode === 'story' ? state : state.storySession;
+        if (story && CHAPTERS[story.progress.chapter]?.id === 'ch01') {
+          restoreChapterOne(story.world, story.progress.step);
+        }
+        return state;
+      },
       partialize: (s) => ({
         settings: s.settings,
         mode: s.mode,

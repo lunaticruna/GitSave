@@ -209,3 +209,48 @@ it('云端拒绝的上传、没有项目时的暂存不会写成已完成的操�
   g().push();
   expect(g().world.log.filter(e => e.skill === 'push')).toHaveLength(1);
 });
+
+it('第 1 章旧存档在刷新后修复原版监听器，保留待办和未保存草稿', async () => {
+  g().enterChapter(1);
+  g().run();
+  const initial = home().lastRun!.hash;
+  g().onPreviewMessage({ type: 'action', action: 'add', ok: false, error: 'null' });
+  g().continueStory();
+  g().continueStory();
+  g().aiRequest('fix-add');
+  g().run();
+  const fixed = home().lastRun!.files!['app.js'];
+  expect(home().lastRun!.hash).not.toBe(initial);
+
+  const state = saved();
+  expect(state.progress.step).toBe(1);
+  const m = state.world.machines.home;
+  const legacy = fixed.replace('list.addEventListener(', 'todoList.addEventListener(')
+    .replace('todoList.map(', 'todos.map(');
+  m.repo.worktree['app.js'] = legacy;
+  m.lastRun.files['app.js'] = legacy;
+  m.lastRun.hash = '811c9dc5';
+  m.todos = [{ id: 1, text: '12111', done: false }];
+  m.editor.buffers['app.js'] = legacy + '\n// 草稿';
+  localStorage.setItem('gitsave-save-v1', JSON.stringify({ state, version: 1 }));
+  await useGame.persist.rehydrate();
+
+  expect(home().repo!.worktree['app.js']).toBe(fixed);
+  expect(home().lastRun!.files!['app.js']).toBe(fixed);
+  expect(home().editor.buffers['app.js']).toBe(legacy + '\n// 草稿');
+  expect(home().todos).toEqual(m.todos);
+  expect(g().progress).toMatchObject({ step: 1, stepDone: false });
+  g().onPreviewMessage({ type: 'action', action: 'complete', ok: false, error: 'todoList is not defined' });
+  expect(g().progress.stepDone).toBe(true);
+});
+
+it('第 1 章的旧存档恢复不能覆盖玩家自己保存过的脚本', async () => {
+  g().enterChapter(1);
+  g().openFile('app.js');
+  const custom = "// 我的脚本\ntodoList.addEventListener('click', () => {});";
+  g().editBuffer('app.js', custom);
+  g().saveFile('app.js');
+  await useGame.persist.rehydrate();
+  expect(home().repo!.worktree['app.js']).toBe(custom);
+  expect(g().world.flags.s2fix).toBeUndefined();
+});
