@@ -172,7 +172,7 @@ export interface Machine {
   /** 浏览器里的待办数据（不在项目文件里） */
   todos: Todo[];
   /** 最近一次运行应用的记录 */
-  lastRun: { hash: string; actions: Record<string, { ok: boolean; error?: string }> } | null;
+  lastRun: { hash: string; files?: FileMap; actions: Record<string, { ok: boolean; error?: string }> } | null;
   copies: string[];
   /** 上次检查云端（Fetch/Pull/Push）的游戏时钟 */
   lastFetch: number | null;
@@ -210,5 +210,6 @@ export interface World {
 
 export interface Meta {
   time: number;
-  seq: number;
+  /** Only called when constructing a commit. Fast-forward and rejected actions consume no numbers. */
+  nextSeq: () => number;
 }

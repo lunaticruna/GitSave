@@ -38,7 +38,7 @@ import {
   type MergeOutcome,
 } from '@/engine/git';
 import { hashFiles } from '@/engine/hash';
-import { activeMachine, unsavedBuffers } from '@/engine/predictor';
+import { activeMachine, remoteHasCommit, unsavedBuffers } from '@/engine/predictor';
 import { applyDisaster, describeSnapshot, drillItems, itemOutcome, type DrillItem, type DrillKind, type DrillOutcome } from '@/engine/drill';
 import { newMachine, say, meta } from '@/engine/world';
 import { AI_PROMPTS } from '@/curriculum/prompts';
@@ -51,6 +51,7 @@ export type Zone = 'cloud' | 'tracking' | 'worktree' | 'stage' | 'history' | 'fr
 export type ModalName = 'map' | 'complete' | 'settings' | 'pause' | 'report';
 
 export interface Flash {
+  action?: ActionEvent['type'];
   key: number;
   zones: Zone[];
   unchanged?: { zone: Zone; text: string };
@@ -86,6 +87,7 @@ export interface Progress {
 }
 
 export interface DrillState {
+  origin: WorkspaceSnapshot;
   kind: DrillKind;
   phase: 'guess' | 'ran' | 'result';
   guess: Record<string, boolean>;
@@ -130,11 +132,31 @@ export interface UiState {
   lastEditAt: number;
 }
 
+// 撤销与暂停剧情都需要项目和任务处在同一时刻。窗口只保存可恢复的数据，不保存弹框回调。
+type WorkspaceSnapshot = Pick<GameStore, 'windows' | 'focused'> & {
+  navigation: Pick<UiState, 'webTab' | 'webBranch' | 'webPersona' | 'webIssue' | 'webPr' | 'newPrOpen' | 'githubTab'>;
+};
+type RestorePoint = WorkspaceSnapshot & Pick<GameStore, 'world' | 'progress' | 'scenario' | 'pause' | 'concepts'>;
+
+function workspace(st: GameStore): WorkspaceSnapshot {
+  const { webTab, webBranch, webPersona, webIssue, webPr, newPrOpen, githubTab } = st.ui;
+  return { windows: st.windows, focused: st.focused, navigation: { webTab, webBranch, webPersona, webIssue, webPr, newPrOpen, githubTab } };
+}
+
+function snapshot(st: GameStore): RestorePoint {
+  return {
+    ...(st.drill?.origin ?? workspace(st)), world: st.world, progress: st.progress,
+    scenario: st.scenario, pause: st.pause, concepts: st.concepts,
+  };
+}
+
 export interface GameStore {
   settings: { uiMode: UiMode; reduceMotion: boolean; sidebarPinned: boolean };
   mode: 'story' | 'sandbox';
   world: World;
-  history: World[];
+  history: RestorePoint[];
+  storySession: RestorePoint | null;
+  storyHistory: RestorePoint[];
   progress: Progress;
   windows: Record<WindowId, boolean>;
   focused: WindowId;
@@ -170,7 +192,7 @@ export interface GameStore {
   saveFile: (file?: string) => void;
   closeFile: (file: string) => void;
   run: () => void;
-  onPreviewMessage: (msg: { type: string; key?: string; value?: string | null; message?: string; action?: string; ok?: boolean; error?: string; todos?: string | null; changed?: boolean }) => void;
+  onPreviewMessage: (msg: { type: string; key?: string; value?: string | null; message?: string; action?: string; ok?: boolean; error?: string; todos?: string | null; changed?: boolean }, runKey?: number) => void;
 
   stage: (files: string[]) => void;
   unstage: (files: string[]) => void;
@@ -236,7 +258,8 @@ export interface GameStore {
   drillRestore: (commitId: string) => void;
 
   startScenario: (id: string) => void;
-  syncDrillAnswer: (correct: boolean, action: string) => void;
+  resumeStory: () => void;
+  syncDrillAnswer: (correct: boolean, action: string, scene: number) => void;
   quizAnswer: (id: string, correct: boolean) => void;
   pauseAnswer: (qi: number, choice: number) => void;
   pauseOpenDrill: (kind: DrillKind) => void;
@@ -257,6 +280,15 @@ export const ALL_WINDOWS: WindowId[] = ['preview', 'chat', 'editor', 'explorer',
 /** 会写进能力报告的操作 */
 const LOGGED_SKILLS = new Set<string>(['save', 'stage', 'commit', 'push', 'pull', 'fetch', 'branch', 'switch', 'merge', 'mergeDone', 'rebase', 'revert', 'stash', 'stashPop', 'clone', 'publish', 'discard', 'untrack', 'pr', 'issue', 'test', 'conflictResolve', 'restoreCommit', 'init']);
 
+function logSkill(w: World, e: ActionEvent) {
+  if (!LOGGED_SKILLS.has(e.type) || ('ok' in e && e.ok === false)) return;
+  if ('result' in e && (e.result === 'error' || e.result === 'conflict' || e.result === 'fail')) return;
+  // 报告里的 PR 统计发起次数，审查评论单独留在对话里，合并 PR 算一次合并。
+  if (e.type === 'pr' && e.action !== 'create' && e.action !== 'merge') return;
+  const skill = (e.type === 'pr' && e.action === 'merge') ? 'merge' : e.type === 'mergeDone' ? e.kind : e.type;
+  w.log.push({ time: w.clock, skill, detail: e.type === 'commit' ? e.message : '' });
+}
+
 export const SKILL_LABEL: Record<string, string> = {
   run: '运行应用', save: '保存文件', stage: '暂存 Stage', commit: '提交 Commit', push: '推送 Push', pull: '拉取 Pull', fetch: '获取 Fetch',
   branch: '新建分支 Branch', switch: '切换分支 Switch', merge: '合并 Merge', rebase: '变基 Rebase', revert: '还原 Revert', stash: '临时收起 Stash', stashPop: '取回 Stash',
@@ -270,7 +302,9 @@ export const unlockedUpTo = (chapterIndex: number): WindowId[] => {
 };
 
 function flashFor(e: ActionEvent): Flash | null {
-  const f = (zones: Zone[], unchanged?: [Zone, string]): Flash => ({ key: Date.now() + Math.random(), zones, unchanged: unchanged ? { zone: unchanged[0], text: unchanged[1] } : undefined });
+  const completed = (e.type !== 'fetch' || e.updated.length > 0) &&
+    (e.type !== 'pull' || e.result === 'ff' || e.result === 'merge');
+  const f = (zones: Zone[], unchanged?: [Zone, string]): Flash => ({ action: completed ? e.type : undefined, key: Date.now() + Math.random(), zones, unchanged: unchanged ? { zone: unchanged[0], text: unchanged[1] } : undefined });
   switch (e.type) {
     case 'save': return f(['worktree'], ['history', '历史没变：保存不创建存档']);
     case 'stage': return f(['stage'], ['worktree', '工作台文件没变，只是被选中放进准备区']);
@@ -278,8 +312,12 @@ function flashFor(e: ActionEvent): Flash | null {
     case 'discard': return f(['worktree'], ['history', '历史没变']);
     case 'commit': return f(['stage', 'history'], ['cloud', '云端没变：存档只在这台电脑里']);
     case 'push': return e.ok ? f(['cloud'], ['worktree', '电脑里的原件仍在']) : null;
-    case 'fetch': return f(['tracking'], ['worktree', '工作台没变：只更新了“上次查到的云端情况”']);
-    case 'pull': return e.result === 'error' ? null : f(['tracking', 'history', 'worktree'], ['cloud', '云端没变']);
+    case 'fetch': return f(['tracking'], ['worktree', e.updated.length ? '工作台没变：只更新了“上次查到的云端情况”' : '云端没有新记录，工作台没变']);
+    case 'pull':
+      if (e.result === 'error') return null;
+      if (e.result === 'uptodate') return f(['tracking'], ['worktree', '没有新记录要拉取，工作台没变']);
+      if (e.result === 'conflict') return f(['tracking', 'worktree'], ['history', '还有冲突待解决，尚未创建合并存档']);
+      return f(['tracking', 'history', 'worktree'], ['cloud', '云端没变']);
     case 'branch': return f(['history'], ['worktree', '工作台没变：只是多了一条路线标记']);
     case 'switch': return e.ok ? f(['history', 'worktree'], ['cloud', '云端没变']) : null;
     case 'merge': return e.result === 'error' ? null : f(['history', 'worktree'], ['cloud', '云端没变，对方路线也没变']);
@@ -287,7 +325,7 @@ function flashFor(e: ActionEvent): Flash | null {
     case 'revert': return f(['history', 'worktree'], ['history', '旧记录仍在，只是末尾多了一个抵消存档']);
     case 'stash': return f(['worktree'], ['history', '历史没变：Stash 不进入历史']);
     case 'stashPop': return e.ok ? f(['worktree']) : null;
-    case 'clone': return f(['worktree', 'history']);
+    case 'clone': return e.ok ? f(['worktree', 'history']) : null;
     case 'publish': return f(['cloud'], ['worktree', '工作台没变']);
     default: return null;
   }
@@ -308,8 +346,7 @@ function buildPauseQuestions(world: World): PauseQuestion[] {
   const cs = repo ? changes(repo) : null;
   const saved = cs ? cs.unstaged.map((s) => s.path) : [];
   const head = repo ? headCommit(repo) : null;
-  const trackingId = repo && head ? repo.tracking[`origin/${repo.HEAD}`] : null;
-  const pushed = !!head && !!trackingId && repo!.commits[trackingId] === head;
+  const pushed = !!head && remoteHasCommit(world, head.id);
   const access = world.remote.visibility === 'public' || world.remote.friendAccess;
   const qs: PauseQuestion[] = [];
   if (unsaved.length) qs.push({ kind: 'power', prompt: `停电重启后，「${unsaved[0]}」里未保存的输入还在吗？`, options: ['还在', '不在'], answer: 1, explain: '只在编辑器里的输入重启后会丢；文件里仍是上一次保存的版本。' });
@@ -322,7 +359,7 @@ function buildPauseQuestions(world: World): PauseQuestion[] {
   else qs.push({ kind: 'disk', prompt: '硬盘坏了换电脑，没存档的文件能找回吗？', options: ['能', '不能'], answer: 1, explain: '没有进入存档的文件没有任何副本。' });
   if (!access) qs.push({ kind: 'friend', prompt: '朋友打开 GitHub，能看到这个项目吗？', options: ['能', '不能'], answer: 1, explain: '朋友没有访问权限，即使已上传也只会看到 404。' });
   else if (head && !pushed) qs.push({ kind: 'friend', prompt: `朋友打开 GitHub，能看到存档 #${head.seq} 吗？`, options: ['能', '不能'], answer: 1, explain: '它还没上传，网页上没有。' });
-  else if (head) qs.push({ kind: 'friend', prompt: `朋友打开 GitHub，在 ${repo!.HEAD} 路线上能看到存档 #${head.seq} 吗？`, options: ['能', '不能'], answer: 0, explain: '它已在云端这条路线里，朋友有访问权限。' });
+  else if (head) qs.push({ kind: 'friend', prompt: `朋友打开 GitHub，能看到存档 #${head.seq} 吗？`, options: ['能', '不能'], answer: 0, explain: '有一条云端路线包含这个存档，朋友有访问权限。' });
   else qs.push({ kind: 'friend', prompt: '朋友打开 GitHub，能看到你输入的待办吗？', options: ['能', '不能'], answer: 1, explain: '待办只存在你的浏览器里。' });
   return qs;
 }
@@ -331,7 +368,13 @@ const initialProgress = (): Progress => ({ chapter: 0, step: 0, stepDone: false,
 const initialUi = (): UiState => ({ previewError: null, runKey: 0, toasts: [], flash: null, dialog: null, modal: null, diffFile: null, conflictOpen: false, webTab: 'code', webBranch: null, webPersona: 'player', webIssue: null, webPr: null, newPrOpen: false, githubTab: 'conversation', nextToastId: 1, lastEditAt: 0 });
 const emptyWindows = (): Record<WindowId, boolean> => ({ preview: false, chat: false, editor: false, explorer: false, git: false, history: false, github: false, encyclopedia: false, quiz: false, cheatsheet: false });
 
-type EventArg = ActionEvent | (() => ActionEvent | undefined) | undefined;
+function restoreUI(st: GameStore, point: WorkspaceSnapshot): UiState {
+  return { ...initialUi(), ...point.navigation, runKey: st.ui.runKey + 1, nextToastId: st.ui.nextToastId };
+}
+
+function addHistory(st: GameStore) {
+  return [snapshot(st), ...st.history].slice(0, 60);
+}
 
 export const useGame = create<GameStore>()(
   persist(
@@ -344,12 +387,12 @@ export const useGame = create<GameStore>()(
       };
       const fail = (text: string) => toast(text, 'warn');
 
-      /** 课程判定：读取设置后的世界与事件 */
-      const evaluate = (w: World, event: ActionEvent) => {
+      /** 先在独立副本上做课程判定，再一次性发布世界、进度和界面，避免观察到半步状态。 */
+      const evaluate = (w: World, event: ActionEvent, changes: Partial<GameStore>) => {
         const st = get();
         const flash = flashFor(event);
-        const patch: Partial<GameStore> = {};
-        if (flash) patch.ui = { ...get().ui, flash };
+        const patch: Partial<GameStore> = { ...changes, world: w };
+        if (flash) patch.ui = { ...(patch.ui ?? st.ui), flash };
         if (st.mode === 'sandbox' && st.scenario) {
           const def = SCENARIOS[st.scenario.id];
           if (def && !st.scenario.done && def.done(w, event)) {
@@ -369,14 +412,12 @@ export const useGame = create<GameStore>()(
         }
         const { ch, step } = cur;
         const prog = st.progress;
-        // 能力报告：记录真正改变项目状态的操作（以实际事件为准）
-        if (LOGGED_SKILLS.has(event.type)) w.log.push({ time: w.clock, skill: event.type, detail: event.type === 'commit' ? event.message : '' });
+        logSkill(w, event);
         // 先让追踪器记录（例如“先 A 再 B”），再判断完成条件
         if (ch.freeFlow) for (const s of ch.steps) s.track?.(w, event);
         else step.track?.(w, event);
         let feedback = prog.feedback;
         let newConcepts: string[] = [];
-        let worldChanged = false;
         if (ch.freeFlow) {
           const done = new Set(prog.checkpoints);
           for (const s of ch.steps) {
@@ -388,14 +429,14 @@ export const useGame = create<GameStore>()(
           }
           patch.progress = { ...prog, checkpoints: [...done], feedback };
           const count = done.size;
-          const trigger = (ch.pauseAt ?? []).findIndex((n) => n === count);
+          const trigger = (ch.pauseAt ?? []).findIndex((n) => prog.checkpoints.length < n && n <= count);
           if (trigger >= 0 && !prog.paused.includes(trigger)) {
             patch.pause = { index: trigger, questions: buildPauseQuestions(w), drillKind: null };
             patch.progress = { ...patch.progress, paused: [...prog.paused, trigger] };
             patch.ui = { ...(patch.ui ?? get().ui), modal: 'pause' };
           }
-          if (count >= ch.steps.length && !prog.completed.includes(ch.id)) {
-            patch.progress = { ...patch.progress, completed: [...prog.completed, ch.id] };
+          if (count >= ch.steps.length && prog.checkpoints.length < ch.steps.length) {
+            if (!prog.completed.includes(ch.id)) patch.progress = { ...patch.progress, completed: [...prog.completed, ch.id] };
             patch.ui = { ...(patch.ui ?? get().ui), modal: 'report' };
           }
         } else if (!prog.stepDone) {
@@ -403,14 +444,12 @@ export const useGame = create<GameStore>()(
             patch.progress = { ...prog, stepDone: true, feedback: { kind: 'success', text: step.success ?? '做得好！', step: step.id } };
             if (step.concepts) newConcepts = step.concepts;
             say(w, 'guide', step.success ?? '做得好！');
-            worldChanged = true;
           } else {
             const wrong = step.wrong?.find((x) => x.when(w, event));
             if (wrong) {
               feedback = { kind: 'wrong', text: wrong.text, step: step.id };
               patch.progress = { ...prog, feedback };
               say(w, 'guide', wrong.text);
-              worldChanged = true;
             }
           }
         }
@@ -421,41 +460,47 @@ export const useGame = create<GameStore>()(
           const names = fresh.map((c) => GLOSSARY_MAP[c]?.en ?? c).join('、');
           patch.ui = { ...ui, toasts: [...ui.toasts, { id: ui.nextToastId, text: `图鉴解锁：${names}`, tone: 'info' }], nextToastId: ui.nextToastId + 1 };
         }
-        if (worldChanged) set({ world: w });
         set(patch);
       };
 
       /** 统一的世界变更入口：克隆 → 修改 → 记录历史 → 事件 → 课程判定 */
-      const apply = (fn: (w: World) => void, eventArg?: EventArg, opts?: { noTick?: boolean; noHistory?: boolean }) => {
+      const apply = (fn: (w: World) => ActionEvent | void | false, eventArg?: ActionEvent, opts?: { noTick?: boolean; noHistory?: boolean }) => {
         const st = get();
         const inDrill = !!st.drill;
         const current = inDrill ? st.drill!.world : st.world;
         const w: World = structuredClone(current);
         if (!opts?.noTick) w.clock += 1;
-        fn(w);
+        // 回调只返回业务事件。所有课程判定必须在演练分流后执行。
+        const outcome = fn(w);
+        if (outcome === false) return;
+        const event = outcome || eventArg;
+        const uiPatch: Partial<UiState> = {};
+        if (w.at !== current.at || event?.type === 'run' || event?.type === 'teachingReset' || (event?.type === 'clone' && event.ok)) {
+          uiPatch.runKey = st.ui.runKey + 1;
+          uiPatch.previewError = null;
+        }
         if (inDrill) {
-          set({ drill: { ...st.drill!, world: w } });
+          set({ drill: { ...st.drill!, world: w }, ui: { ...get().ui, ...uiPatch } });
           return;
         }
-        const event = typeof eventArg === 'function' ? eventArg() : eventArg;
-        const mergeEdits = event?.type === 'edit' && Date.now() - st.ui.lastEditAt < 1500;
-        const uiPatch: Partial<UiState> = {};
-        if (event?.type === 'edit') uiPatch.lastEditAt = Date.now();
-        // 注意：这里必须基于“此刻”的 ui 合并，不能用进入 apply 时的快照，否则会覆盖掉 fn 里刚弹出的提示
-        const commitSet = () => set({ world: w, history: [st.world, ...st.history].slice(0, 60), ui: { ...get().ui, ...uiPatch } });
-        if (!opts?.noHistory && !mergeEdits) commitSet();
-        else set({ world: w, ui: { ...get().ui, ...uiPatch } });
-        if (event) evaluate(w, event);
+        // 仅合并同一文件上的连续输入。保存后立刻打字也要能撤销回保存的时刻。
+        const mergeEdits = event?.type === 'edit' && activeMachine(current).editor.open === event.file && Date.now() - st.ui.lastEditAt < 1500;
+        uiPatch.lastEditAt = event?.type === 'edit' ? Date.now() : 0;
+        // fn 可能已经弹出提示，合并最新的 UI。
+        const patch: Partial<GameStore> = { ui: { ...get().ui, ...uiPatch } };
+        if (!opts?.noHistory && !mergeEdits) patch.history = addHistory(st);
+        if (event) evaluate(w, event, patch);
+        else set({ ...patch, world: w });
       };
 
       /** 只在有项目的机器上操作 */
-      const withRepo = (fn: (w: World, m: Machine, repo: NonNullable<Machine['repo']>) => void, onMissing = '这台电脑上还没有项目') => (w: World) => {
+      const withRepo = (fn: (w: World, m: Machine, repo: NonNullable<Machine['repo']>) => ActionEvent | void, onMissing = '这台电脑上还没有项目') => (w: World) => {
         const m = activeMachine(w);
         if (!m.repo) {
           fail(onMissing);
-          return;
+          return false as const;
         }
-        fn(w, m, m.repo);
+        return fn(w, m, m.repo);
       };
 
       const mergeOutcome = (w: World, m: Machine, o: MergeOutcome & { fetched?: string[] }, source: 'merge' | 'pull') => {
@@ -472,8 +517,11 @@ export const useGame = create<GameStore>()(
       };
 
       const syncEditorBuffers = (m: Machine) => {
+        // 要与操作前的磁盘比较。切分支或 AI 改写后，原来干净的编辑器也会与新磁盘不同。
+        const before = activeMachine(activeWorld(get()));
+        const dirty = new Set(before.id === m.id ? unsavedBuffers(before) : []);
         for (const f of Object.keys(m.editor.buffers)) {
-          if (unsavedBuffers(m).includes(f)) continue;
+          if (dirty.has(f)) continue;
           if (m.repo?.worktree[f] !== undefined) m.editor.buffers[f] = m.repo.worktree[f];
           else delete m.editor.buffers[f];
         }
@@ -497,7 +545,7 @@ export const useGame = create<GameStore>()(
         if (step.dialogue.length) say(w, step.dialogue[0].who, step.dialogue[0].text);
         const firstOpen = step.open?.includes('github');
         const defaultTab: UiState['webTab'] = ch.id === 'ch08' ? 'issues' : ch.id === 'ch09' || ch.id === 'ch11' ? (idx >= 2 ? 'pulls' : 'code') : ch.id === 'grad' ? 'issues' : 'code';
-        set({ world: w, history: [st.world, ...st.history].slice(0, 60), ui: { ...get().ui, webIssue: null, webPr: null, webTab: firstOpen ? defaultTab : get().ui.webTab, webBranch: null } });
+        set({ world: w, ui: { ...get().ui, webIssue: null, webPr: null, webTab: firstOpen ? defaultTab : get().ui.webTab, webBranch: null } });
         set({ progress: { ...get().progress, line: step.dialogue.length ? 1 : 0 } });
         openWindowsFor(step);
         // 步骤自动打开的窗口也算“已打开”（避免玩家为了完成“打开历史窗口”去点任务栏反而把它关掉）
@@ -517,13 +565,13 @@ export const useGame = create<GameStore>()(
         if (!ch) return;
         const st = get();
         const w = ch.buildWorld();
-        const snapshot = ch.buildWorld();
         const windows = emptyWindows();
         windows.preview = true;
         windows.chat = true;
-        const progress: Progress = { ...initialProgress(), chapter: i, completed: st.progress.completed, snapshots: { ...st.progress.snapshots, [ch.id]: snapshot }, answered: {} };
+        const progress: Progress = { ...initialProgress(), chapter: i, completed: st.progress.completed };
         set({
           mode: 'story',
+          storySession: null, storyHistory: [],
           world: w,
           history: [],
           progress,
@@ -533,8 +581,8 @@ export const useGame = create<GameStore>()(
           drill: null,
           scenario: null,
           pause: null,
-          ui: { ...initialUi(), webTab: 'code' },
-          sidebar: { ...st.sidebar, tab: 'predict' },
+          ui: { ...initialUi(), runKey: st.ui.runKey + 1, nextToastId: st.ui.nextToastId },
+          sidebar: { ...st.sidebar, open: st.settings.sidebarPinned, tab: 'predict' },
           settings: { ...st.settings, uiMode: ch.uiMode ?? (i === 0 ? 'novice' : st.settings.uiMode) },
         });
         applyStepSetup(ch, 0);
@@ -553,6 +601,7 @@ export const useGame = create<GameStore>()(
         mode: 'story',
         world: { clock: 0, seq: 0, at: 'home', machines: { home: newMachine('home', '我的电脑'), other: null }, remote: { owner: 'player', name: 'todo-studio', exists: false, branches: {}, commits: {}, defaultBranch: MAIN, visibility: 'private', friendAccess: true, issues: [], pullRequests: [], nextIssue: 1, nextPr: 1 }, friend: { name: '朋友', repo: null }, tests: [], chat: [], nextChatId: 1, aiOffers: [], log: [], flags: {} },
         history: [],
+        storySession: null, storyHistory: [],
         progress: initialProgress(),
         windows: { ...emptyWindows(), preview: true, chat: true },
         focused: 'preview',
@@ -572,14 +621,16 @@ export const useGame = create<GameStore>()(
         },
         enterChapter,
         restartChapter: () => {
-          const st = get();
-          const ch = CHAPTERS[st.progress.chapter];
-          if (!ch) return;
-          const snap = st.progress.snapshots[ch.id] ?? ch.buildWorld();
-          const progress: Progress = { ...initialProgress(), chapter: st.progress.chapter, completed: st.progress.completed, snapshots: st.progress.snapshots, answered: {} };
-          set({ mode: 'story', world: structuredClone(snap), history: [], progress, drill: null, pause: null, scenario: null, unlockedWindows: unlockedUpTo(st.progress.chapter), ui: { ...st.ui, modal: null, dialog: null, webIssue: null, webPr: null }, windows: { ...st.windows, preview: true } });
-          applyStepSetup(ch, 0);
-          toast('已回到本章起点（教学用：重开本章）', 'info');
+          const chapter = get().progress.chapter;
+          get().confirm({
+            title: '重新开始本章？',
+            body: '这会清除本章内的修改和当前步骤，已完成章节与图鉴会保留。',
+            confirmLabel: '确认重开', danger: true,
+            onConfirm: () => {
+              enterChapter(chapter);
+              toast('已回到本章起点（教学用：重开本章）', 'info');
+            },
+          });
         },
         nextChapter: () => {
           const st = get();
@@ -590,6 +641,8 @@ export const useGame = create<GameStore>()(
         },
         continueStory: () => {
           const st = get();
+          if (st.mode !== 'story') return;
+          if (st.drill) return fail('先回到演练前，再继续剧情。');
           const cur = currentStep(st);
           if (!cur) return;
           const { ch, step } = cur;
@@ -606,11 +659,13 @@ export const useGame = create<GameStore>()(
             finishChapter(ch);
             return;
           }
-          set({ progress: { ...prog, step: nextIdx, stepDone: false, line: 0, hints: 0, feedback: null } });
+          set({ history: addHistory(st), progress: { ...prog, step: nextIdx, stepDone: false, line: 0, hints: 0, feedback: null } });
           applyStepSetup(ch, nextIdx);
         },
-        revealHint: () => set({ progress: { ...get().progress, hints: Math.min(3, get().progress.hints + 1) } }),
+        revealHint: () => get().mode === 'story' && !get().drill && set({ progress: { ...get().progress, hints: Math.min(3, get().progress.hints + 1) } }),
         answer: (qid, choice) => {
+          if (get().mode !== 'story') return;
+          if (get().drill) return fail('先回到演练前，再回答剧情问题。');
           const cur = currentStep(get());
           if (!cur || !cur.step.question || cur.step.question.id !== qid) return;
           const q = cur.step.question;
@@ -625,8 +680,9 @@ export const useGame = create<GameStore>()(
         rewind: () => {
           const st = get();
           if (!st.history.length || st.drill) return;
-          const prev = st.history[0];
-          set({ world: prev, history: st.history.slice(1) });
+          const { navigation, ...prev } = st.history[0];
+          const ui = restoreUI(st, { ...prev, navigation });
+          set({ ...prev, history: st.history.slice(1), ui: { ...ui, modal: prev.pause ? 'pause' : null } });
           toast('已回到上一步（教学用时间回溯：真实 Git 没有这个按钮）', 'info');
         },
         closeModal: () => set({ ui: { ...get().ui, modal: null } }),
@@ -715,19 +771,21 @@ export const useGame = create<GameStore>()(
           } else doClose();
         },
         run: () => {
-          let hash = '';
+          const m = activeMachine(activeWorld(get()));
+          if (!m.repo) return fail('这台电脑还没有项目。先在存档管理器里取得项目，再运行。');
+          const hash = hashFiles(versionFiles(m.repo));
+          const { 'index.html': html, 'app.js': js, 'style.css': css } = m.repo.worktree;
           apply((w) => {
-            const m = activeMachine(w);
-            hash = hashFiles(m.repo ? versionFiles(m.repo) : {});
-            m.lastRun = { hash, actions: {} };
-          }, () => ({ type: 'run', hash }));
-          const ui = get().ui;
-          set({ ui: { ...ui, runKey: ui.runKey + 1, previewError: null } });
-          const m = activeMachine(get().drill ? get().drill!.world : get().world);
+            // 仅保留可运行文件，避免把 .env 等本地配置复制到预览快照。
+            activeMachine(w).lastRun = { hash, files: { 'index.html': html, 'app.js': js, 'style.css': css }, actions: {} };
+          }, { type: 'run', hash });
           const unsaved = unsavedBuffers(m);
           if (unsaved.length) toast(`运行的是磁盘上的文件；${unsaved.join('、')} 有未保存的输入`, 'warn');
         },
-        onPreviewMessage: (msg) => {
+        onPreviewMessage: (msg, runKey) => {
+          const st = get();
+          const source = activeMachine(activeWorld(st));
+          if ((runKey !== undefined && runKey !== st.ui.runKey) || !source.repo || !source.lastRun) return;
           if (msg.type === 'storage') {
             apply((w) => {
               const m = activeMachine(w);
@@ -763,7 +821,7 @@ export const useGame = create<GameStore>()(
             let testResult: 'pass' | 'fail' | null = null;
             apply((w) => {
               const m = activeMachine(w);
-              if (!m.lastRun) m.lastRun = { hash: hashFiles(m.repo ? versionFiles(m.repo) : {}), actions: {} };
+              if (!m.lastRun) return;
               m.lastRun.actions[action] = { ok, error: msg.error };
               const required = String(w.flags.requiredActions ?? 'add,complete,delete').split(',');
               const acts = m.lastRun.actions;
@@ -801,7 +859,6 @@ export const useGame = create<GameStore>()(
           apply(withRepo((_w, m, repo) => { m.repo = deleteFiles(repo, files); for (const f of files) delete m.editor.buffers[f]; }), { type: 'delete', files }),
         untrack: (files) => apply(withRepo((_w, m, repo) => { m.repo = untrackFiles(repo, files); }), { type: 'untrack', files }),
         commit: (message) => {
-          let ev: ActionEvent | undefined;
           apply(
             withRepo((w, m, repo) => {
               if (!repo.initialized) return fail('这个文件夹还没有建立档案室');
@@ -810,10 +867,9 @@ export const useGame = create<GameStore>()(
               const r = commitIndex(repo, message, 'player', meta(w));
               if (!r.ok) return fail(r.error);
               m.repo = r.value.repo;
-              ev = { type: 'commit', id: r.value.commit.id, message, files: staged, author: 'player' };
               toast(`存档 #${r.value.commit.seq}「${r.value.commit.message}」已创建，只在这台电脑里`, 'ok');
+              return { type: 'commit', id: r.value.commit.id, message, files: staged, author: 'player' };
             }),
-            () => ev,
           );
         },
         init: () =>
@@ -835,7 +891,7 @@ export const useGame = create<GameStore>()(
               if (!r.ok) return fail(r.error);
               m.repo = r.value;
               toast(`已从 #${headCommit(r.value)?.seq} 创建路线 ${name} 并切换过去`, 'ok');
-              evaluate(w, { type: 'branch', name });
+              return { type: 'branch', name };
             }),
           );
         },
@@ -846,13 +902,12 @@ export const useGame = create<GameStore>()(
               const r = switchBranch(repo, name);
               if (!r.ok) {
                 fail(r.error);
-                evaluate(w, { type: 'switch', from, to: name, ok: false });
-                return;
+                return { type: 'switch', from, to: name, ok: false };
               }
               m.repo = r.value;
               syncEditorBuffers(m);
               toast(`已切换到 ${name}`, 'ok');
-              evaluate(w, { type: 'switch', from, to: name, ok: true });
+              return { type: 'switch', from, to: name, ok: true };
             }),
           ),
         merge: (branch) =>
@@ -861,7 +916,7 @@ export const useGame = create<GameStore>()(
               const o = mergeBranch(repo, branch, 'player', meta(w));
               const res = mergeOutcome(w, m, o, 'merge');
               syncEditorBuffers(m);
-              evaluate(w, { type: 'merge', branch, result: res.result, error: 'error' in res ? res.error : undefined });
+              return { type: 'merge', branch, result: res.result, error: 'error' in res ? res.error : undefined };
             }),
           ),
         resolveConflict: (path, content, choice) =>
@@ -875,7 +930,7 @@ export const useGame = create<GameStore>()(
               m.repo = r.value.repo;
               syncEditorBuffers(m);
               toast(r.value.commit ? `合并完成：汇合节点 #${r.value.commit.seq}` : 'Rebase 完成', 'ok');
-              evaluate(w, { type: 'mergeDone', kind });
+              return { type: 'mergeDone', kind };
             }),
           ),
         abortMerge: () =>
@@ -884,7 +939,7 @@ export const useGame = create<GameStore>()(
               m.repo = abortInProgress(repo);
               syncEditorBuffers(m);
               toast('已放弃合并，回到合并前', 'info');
-              evaluate(w, { type: 'abort' });
+              return { type: 'abort' };
             }),
           ),
         rebase: (onto) =>
@@ -893,14 +948,13 @@ export const useGame = create<GameStore>()(
               const r = rebaseBranch(repo, onto, meta(w));
               if (r.kind === 'error') {
                 fail(r.error);
-                evaluate(w, { type: 'rebase', onto, result: 'error' });
-                return;
+                return { type: 'rebase', onto, result: 'error' };
               }
               m.repo = r.repo;
               syncEditorBuffers(m);
               if (r.kind === 'conflict') toast('Rebase 遇到冲突，请先解决', 'warn');
               else toast(r.kind === 'ok' ? `Rebase 完成：${r.commits.length} 个提交换了新起点` : r.kind === 'moved' ? '当前路线已前进到目标路线' : '已经是最新', 'ok');
-              evaluate(w, { type: 'rebase', onto, result: r.kind });
+              return { type: 'rebase', onto, result: r.kind };
             }),
           ),
         revert: (id) =>
@@ -911,7 +965,7 @@ export const useGame = create<GameStore>()(
               m.repo = r.value.repo;
               syncEditorBuffers(m);
               toast(`已创建抵消存档 #${r.value.commit.seq}，旧记录仍在`, 'ok');
-              evaluate(w, { type: 'revert', id });
+              return { type: 'revert', id };
             }),
           ),
         stash: (includeUntracked) =>
@@ -920,11 +974,10 @@ export const useGame = create<GameStore>()(
               const r = stashPush(repo, `WIP on ${repo.HEAD}`, includeUntracked, _w.clock);
               if (!r.ok) return fail(r.error);
               m.repo = r.value.repo;
-              for (const f of Object.keys(m.editor.buffers)) if (unsavedBuffers(m).includes(f)) delete m.editor.buffers[f];
               syncEditorBuffers(m);
               toast(`已临时收起（${r.value.entry.message}）${includeUntracked ? '，包含未跟踪文件' : '，未跟踪文件没收进去'}`, 'ok');
+              return { type: 'stash', includesUntracked: includeUntracked };
             }),
-            { type: 'stash', includesUntracked: includeUntracked },
           ),
         stashPop: (id) =>
           apply(
@@ -932,13 +985,12 @@ export const useGame = create<GameStore>()(
               const r = stashPop(repo, id);
               if (!r.ok) {
                 fail(r.error);
-                evaluate(_w, { type: 'stashPop', ok: false });
-                return;
+                return { type: 'stashPop', ok: false };
               }
               m.repo = r.value;
               syncEditorBuffers(m);
               toast('已取回临时收起的修改', 'ok');
-              evaluate(_w, { type: 'stashPop', ok: true });
+              return { type: 'stashPop', ok: true };
             }),
           ),
         fetch: () =>
@@ -949,7 +1001,7 @@ export const useGame = create<GameStore>()(
               m.repo = f.repo;
               m.lastFetch = w.clock;
               toast(f.updated.length ? `已检查云端：${f.updated.join('、')} 有新记录。工作台没变。` : '已检查云端：没有新记录', 'info');
-              evaluate(w, { type: 'fetch', updated: f.updated });
+              return { type: 'fetch', updated: f.updated };
             }),
           ),
         pull: () =>
@@ -959,7 +1011,7 @@ export const useGame = create<GameStore>()(
               const res = mergeOutcome(w, m, o, 'pull');
               if (o.kind !== 'error') m.lastFetch = w.clock;
               syncEditorBuffers(m);
-              evaluate(w, { type: 'pull', result: res.result, error: 'error' in res ? res.error : undefined });
+              return { type: 'pull', result: res.result, error: 'error' in res ? res.error : undefined };
             }),
           ),
         push: (branch) =>
@@ -974,14 +1026,13 @@ export const useGame = create<GameStore>()(
               if (!r.ok) {
                 const reason = r.reason === 'non-ff' ? '推送被拒绝：云端有你没有的新记录。先 Pull origin 取回整合，再 Push。' : r.reason === 'no-branch' ? '本地没有这条路线' : '先完成正在进行的合并';
                 fail(reason);
-                evaluate(w, { type: 'push', branch: b, ok: false, reason: r.reason });
-                return;
+                return { type: 'push', branch: b, ok: false, reason: r.reason };
               }
               m.repo = r.repo;
               w.remote = r.remote;
               m.lastFetch = w.clock;
               toast(`已上传 ${b} 的副本到云端。电脑里的原件仍在。`, 'ok');
-              evaluate(w, { type: 'push', branch: b, ok: true });
+              return { type: 'push', branch: b, ok: true };
             }),
           ),
         publish: () =>
@@ -993,7 +1044,7 @@ export const useGame = create<GameStore>()(
               w.remote = r.remote;
               m.lastFetch = w.clock;
               toast(`已发布到 GitHub：${w.remote.owner}/${w.remote.name}（${repo.HEAD}）`, 'ok');
-              evaluate(w, { type: 'publish' });
+              return { type: 'publish' };
             }),
           ),
         cloneRemoteRepo: () =>
@@ -1001,14 +1052,14 @@ export const useGame = create<GameStore>()(
             const m = activeMachine(w);
             if (!w.remote.exists) {
               fail('云端没有项目：先在旧电脑上发布（Publish）');
-              evaluate(w, { type: 'clone', ok: false });
-              return;
+              return { type: 'clone', ok: false };
             }
             m.repo = cloneRemote(w.remote);
             m.lastFetch = w.clock;
             m.copies = [];
+            m.lastRun = null;
             toast('已取得项目（Clone）：文件和历史都回来了', 'ok');
-            evaluate(w, { type: 'clone', ok: true });
+            return { type: 'clone', ok: true };
           }),
         restoreCommit: (id) =>
           apply(
@@ -1016,7 +1067,7 @@ export const useGame = create<GameStore>()(
               m.repo = checkoutCommitFiles(repo, id);
               syncEditorBuffers(m);
               toast(`已把工作台恢复到存档 #${repo.commits[id]?.seq}`, 'ok');
-              evaluate(_w, { type: 'restoreCommit', id });
+              return { type: 'restoreCommit', id };
             }),
           ),
 
@@ -1024,14 +1075,14 @@ export const useGame = create<GameStore>()(
           apply((w) => {
             if (to === 'other' && !w.machines.other) w.machines.other = newMachine('other', '新电脑');
             w.at = to;
-            evaluate(w, { type: 'switchMachine', to });
+            return { type: 'switchMachine', to };
           }),
         copyFolder: () =>
           apply((w) => {
             const m = activeMachine(w);
             const names = ['项目_新版2', '项目_最终版', '项目_真的最终版', '项目_最终版_这次是真的'];
             m.copies.push(names[Math.min(m.copies.length, names.length - 1)]);
-            evaluate(w, { type: 'copyFolder' });
+            return { type: 'copyFolder' };
           }),
         teachingReset: () =>
           apply((w) => {
@@ -1043,8 +1094,9 @@ export const useGame = create<GameStore>()(
             m.copies = [];
             m.editor = { open: null, buffers: {} };
             m.todos = [];
+            m.lastRun = null;
             toast('教学重置完成：文件回到本章开始的状态（仅本游戏）', 'ok');
-            evaluate(w, { type: 'teachingReset' });
+            return { type: 'teachingReset' };
           }),
         aiRequest: (promptId) => {
           const def = AI_PROMPTS[promptId];
@@ -1057,7 +1109,7 @@ export const useGame = create<GameStore>()(
             if (refused) return say(w, 'ai', refused);
             def.run(w);
             syncEditorBuffers(activeMachine(w));
-          }, { type: 'aiRequest', prompt: promptId });
+          }, refused ? undefined : { type: 'aiRequest', prompt: promptId });
           toast(refused ?? 'AI 已修改文件（已保存到磁盘）', refused ? 'warn' : 'ok');
         },
         chat: (text) => {
@@ -1080,7 +1132,7 @@ export const useGame = create<GameStore>()(
             w.remote.nextIssue = id + 1;
             say(w, 'friend', `收到 Issue #${id}！写清楚完成条件我就能验收。`);
             toast(`Issue #${id} 已创建`, 'ok');
-            evaluate(w, { type: 'issue', action: 'create', ok: true });
+            return { type: 'issue', action: 'create', ok: true };
           }),
         updateIssue: (id, input) =>
           apply((w) => {
@@ -1090,7 +1142,7 @@ export const useGame = create<GameStore>()(
             issue.body = input.body;
             issue.acceptance = input.acceptance;
             toast('委托单已更新', 'ok');
-            evaluate(w, { type: 'issue', action: 'edit', ok: true });
+            return { type: 'issue', action: 'edit', ok: true };
           }),
         viewIssue: (id) => {
           const st = get();
@@ -1102,42 +1154,42 @@ export const useGame = create<GameStore>()(
             const issue = w.remote.issues.find((i) => i.id === id);
             if (!issue) return;
             issue.kind = kind;
-            evaluate(w, { type: 'issue', action: 'kind', ok: true });
+            return { type: 'issue', action: 'kind', ok: true };
           }),
         issueLabel: (id, label) =>
           apply((w) => {
             const issue = w.remote.issues.find((i) => i.id === id);
             if (!issue || issue.labels.includes(label)) return;
             issue.labels.push(label);
-            evaluate(w, { type: 'issue', action: 'label', ok: true });
+            return { type: 'issue', action: 'label', ok: true };
           }),
         issueAssign: (id, who) =>
           apply((w) => {
             const issue = w.remote.issues.find((i) => i.id === id);
             if (!issue) return;
             issue.assignee = who;
-            evaluate(w, { type: 'issue', action: 'assign', ok: true });
+            return { type: 'issue', action: 'assign', ok: true };
           }),
         issueComment: (id, text) =>
           apply((w) => {
             const issue = w.remote.issues.find((i) => i.id === id);
             if (!issue || !text.trim()) return;
             issue.comments.push({ author: 'player', text: text.trim(), time: w.clock });
-            evaluate(w, { type: 'issue', action: 'comment', ok: true });
+            return { type: 'issue', action: 'comment', ok: true };
           }),
         issueClose: (id) =>
           apply((w) => {
             const issue = w.remote.issues.find((i) => i.id === id);
             if (!issue) return;
             issue.state = 'closed';
-            evaluate(w, { type: 'issue', action: 'close', ok: true });
+            return { type: 'issue', action: 'close', ok: true };
           }),
         issueReopen: (id) =>
           apply((w) => {
             const issue = w.remote.issues.find((i) => i.id === id);
             if (!issue) return;
             issue.state = 'open';
-            evaluate(w, { type: 'issue', action: 'reopen', ok: true });
+            return { type: 'issue', action: 'reopen', ok: true };
           }),
         createPr: (input) =>
           apply((w) => {
@@ -1154,7 +1206,7 @@ export const useGame = create<GameStore>()(
             const reversed = input.base !== MAIN;
             say(w, 'friend', reversed ? `PR #${id}：方向好像反了？base 应该是 main，compare 才是你的路线。` : `PR #${id} 收到，我来审查。`);
             toast(reversed ? 'PR 已创建，但方向反了：base 应该是 main' : `PR #${id} 已创建`, reversed ? 'warn' : 'ok');
-            evaluate(w, { type: 'pr', action: 'create', ok: !reversed });
+            return { type: 'pr', action: 'create', ok: !reversed };
           }),
         requestReview: (prId, verdict) => {
           const st = get();
@@ -1178,7 +1230,7 @@ export const useGame = create<GameStore>()(
             const p = w.remote.pullRequests.find((x) => x.id === prId)!;
             p.reviews.push({ author: 'friend', state: approved ? 'approved' : 'changes_requested', text, time: w.clock });
             say(w, 'friend', text);
-            evaluate(w, { type: 'pr', action: approved ? 'approve' : 'requestReview', ok: true });
+            return { type: 'pr', action: approved ? 'approve' : 'requestReview', ok: true };
           });
           toast(approved ? '朋友批准了这个 PR' : '朋友要求修改', approved ? 'ok' : 'warn');
         },
@@ -1194,7 +1246,7 @@ export const useGame = create<GameStore>()(
           apply((w) => {
             const p = w.remote.pullRequests.find((x) => x.id === prId)!;
             p.reviews.push({ author: 'friend', state: 'approved', text: '批准。', time: w.clock });
-            evaluate(w, { type: 'pr', action: 'approve', ok: true });
+            return { type: 'pr', action: 'approve', ok: true };
           });
         },
         mergePr: (prId) =>
@@ -1223,14 +1275,14 @@ export const useGame = create<GameStore>()(
             }
             say(w, 'friend', `PR #${pr.id} 已合并。记得更新你电脑上的 main。`);
             toast(`PR #${pr.id} 已合并到 ${pr.base}${pr.linkedIssue ? `，Issue #${pr.linkedIssue} 自动关闭` : ''}`, 'ok');
-            evaluate(w, { type: 'pr', action: 'merge', ok: true });
+            return { type: 'pr', action: 'merge', ok: true };
           }),
         prComment: (prId, text) =>
           apply((w) => {
             const pr = w.remote.pullRequests.find((p) => p.id === prId);
             if (!pr || !text.trim()) return;
             pr.reviews.push({ author: 'player', state: 'commented', text: text.trim(), time: w.clock });
-            evaluate(w, { type: 'pr', action: 'comment', ok: true });
+            return { type: 'pr', action: 'comment', ok: true };
           }),
         webSwitchBranch: (b) => {
           set({ ui: { ...get().ui, webBranch: b } });
@@ -1256,7 +1308,7 @@ export const useGame = create<GameStore>()(
             w.remote.friendAccess = ok;
             say(w, 'friend', ok ? '现在我能打开你的项目了。' : '我打不开这个项目了（404）。');
             toast(ok ? '已给朋友访问权限' : '已撤销朋友的访问权限', ok ? 'ok' : 'warn');
-            evaluate(w, { type: 'web', action: 'access', value: ok ? 'grant' : 'revoke' });
+            return { type: 'web', action: 'access', value: ok ? 'grant' : 'revoke' };
           }),
         viewDiff: (file) => {
           set({ ui: { ...get().ui, diffFile: file } });
@@ -1267,45 +1319,55 @@ export const useGame = create<GameStore>()(
 
         drillStart: (kind) => {
           const st = get();
-          if (st.drill) {
-            set({ drill: { ...st.drill, kind, phase: 'guess', guess: {}, items: drillItems(st.drill.world, kind), results: undefined }, sidebar: { ...st.sidebar, open: true, tab: 'drill' } });
-            return;
-          }
+          // 每种事故从同一份真实现场出发。切换演练不会把上一个事故带过去。
+          const origin = st.drill?.origin ?? workspace(st);
           const items = drillItems(st.world, kind);
-          set({ drill: { kind, phase: 'guess', guess: {}, world: structuredClone(st.world), before: describeSnapshot(st.world), items }, sidebar: { ...st.sidebar, open: true, tab: 'drill' } });
+          set({
+            drill: { origin, kind, phase: 'guess', guess: {}, world: structuredClone(st.world), before: describeSnapshot(st.world), items },
+            sidebar: { ...st.sidebar, open: true, tab: 'drill' },
+            ui: restoreUI(st, origin),
+          });
         },
         drillSetGuess: (id, keep) => {
           const st = get();
-          if (!st.drill) return;
+          if (!st.drill || st.drill.phase !== 'guess') return;
           set({ drill: { ...st.drill, guess: { ...st.drill.guess, [id]: keep } } });
         },
         drillRun: () => {
           const st = get();
-          if (!st.drill) return;
-          const after = applyDisaster(st.drill.world, st.drill.kind);
-          set({ drill: { ...st.drill, world: after, phase: 'ran' } });
-          evaluate(get().world, { type: 'drillRun', kind: st.drill.kind });
+          const d = st.drill;
+          if (!d || d.phase !== 'guess') return;
+          const after = applyDisaster(d.world, d.kind);
+          // 在出事的一刻冻结结果，之后在副本里尝试修复不影响本次判题。
+          const results = d.items.map(item => ({ item, outcome: itemOutcome(item, after, d.kind), guessed: d.guess[item.id] }));
+          set({
+            drill: { ...d, results, world: after, phase: 'ran' },
+            ui: { ...st.ui, runKey: st.ui.runKey + 1, previewError: null },
+          });
         },
         drillResult: () => {
           const st = get();
-          if (!st.drill) return;
           const d = st.drill;
-          const results = d.items.map((item) => ({ item, outcome: itemOutcome(item, d.world, d.kind), guessed: d.guess[item.id] }));
-          set({ drill: { ...d, phase: 'result', results } });
-          const scored = results.filter((r) => r.guessed !== undefined && r.item.id !== 'none');
-          evaluate(get().world, { type: 'drillGuess', kind: d.kind, correct: scored.filter((r) => r.guessed === r.outcome.survived).length, total: scored.length });
+          if (!d || d.phase !== 'ran' || !d.results) return;
+          const kinds = new Set(String(st.world.flags.drillKinds ?? '').split(',').filter(Boolean));
+          kinds.add(d.kind);
+          // 只将已查看的事故类型记入挑战记录，不发送副本中的业务事件。
+          const world = { ...st.world, flags: { ...st.world.flags, drillKinds: [...kinds].join(','), drillDone: kinds.size } };
+          const drill: DrillState = { ...d, phase: 'result' };
+          if (st.mode === 'sandbox') {
+            const scored = d.results.filter(r => r.guessed !== undefined && r.item.id !== 'none' && r.outcome.survived !== null);
+            evaluate(world, { type: 'drillGuess', kind: d.kind, correct: scored.filter(r => r.guessed === r.outcome.survived).length, total: scored.length }, { drill });
+          } else set({ world, drill });
         },
         drillEnd: () => {
           const st = get();
           if (!st.drill) return;
-          const kind = st.drill.kind;
-          set({ drill: null, sidebar: { ...st.sidebar, tab: 'predict' } });
-          apply((w) => {
-            const kinds = new Set(String(w.flags.drillKinds ?? '').split(',').filter(Boolean));
-            kinds.add(kind);
-            w.flags.drillKinds = [...kinds].join(',');
-            w.flags.drillDone = kinds.size;
-          }, { type: 'drillEnd', kind });
+          const origin = st.drill.origin;
+          set({
+            drill: null, windows: origin.windows, focused: origin.focused,
+            sidebar: { ...st.sidebar, tab: 'predict', open: st.settings.sidebarPinned },
+            ui: { ...restoreUI(st, origin), modal: st.pause ? 'pause' : null },
+          });
           toast('已回到演练前（教学能力：真实电脑没有这个按钮）', 'info');
         },
         drillRestore: (commitId) => {
@@ -1313,33 +1375,58 @@ export const useGame = create<GameStore>()(
           if (!st.drill) return;
           const w = structuredClone(st.drill.world);
           const m = activeMachine(w);
-          if (m.repo) m.repo = checkoutCommitFiles(m.repo, commitId);
+          if (!m.repo?.commits[commitId]) return fail('演练副本里找不到这个存档。');
+          m.repo = checkoutCommitFiles(m.repo, commitId);
+          syncEditorBuffers(m);
           set({ drill: { ...st.drill, world: w } });
           toast(`演练副本：工作台已恢复到存档 #${m.repo?.commits[commitId]?.seq ?? '?'}`, 'ok');
         },
 
         startScenario: (id) => {
           const def = SCENARIOS[id];
-          if (!def) return;
+          if (!def) return fail('未找到这个场景，请重新选择。');
           const st = get();
-          const w = def.build();
-          const windows = { ...emptyWindows(), preview: true, chat: true, git: true, history: true, explorer: true, editor: true, github: true };
-          set({ mode: 'sandbox', world: w, history: [], scenario: { id, done: false }, drill: null, pause: null, unlockedWindows: [...ALL_WINDOWS], windows, focused: 'git', ui: { ...st.ui, modal: null, webIssue: null, webPr: null, webTab: 'code', newPrOpen: false }, sidebar: { ...st.sidebar, open: true, tab: 'predict' } });
+          set({
+            storySession: st.mode === 'story' ? snapshot(st) : st.storySession,
+            storyHistory: st.mode === 'story' ? st.history : st.storyHistory,
+            mode: 'sandbox', world: def.build(), history: [], scenario: { id, done: false }, drill: null, pause: null,
+            unlockedWindows: [...ALL_WINDOWS], windows: { ...emptyWindows(), preview: true, git: true }, focused: 'git',
+            ui: { ...initialUi(), runKey: st.ui.runKey + 1, nextToastId: st.ui.nextToastId },
+            sidebar: { ...st.sidebar, open: true, tab: 'predict' },
+          });
           toast(`场景：${def.title}`, 'info');
         },
-        syncDrillAnswer: (correct, action) => {
+        resumeStory: () => {
+          const st = get();
+          if (!st.storySession) return;
+          const { navigation, ...saved } = st.storySession;
+          const ui = restoreUI(st, { ...saved, navigation });
+          set({
+            ...saved, mode: 'story', storySession: null, storyHistory: [], history: st.storyHistory, drill: null,
+            unlockedWindows: unlockedUpTo(saved.progress.chapter), ui: { ...ui, modal: saved.pause ? 'pause' : null },
+            sidebar: { ...st.sidebar, open: st.settings.sidebarPinned, tab: 'predict' },
+          });
+        },
+        syncDrillAnswer: (correct, action, scene) => {
+          const st = get();
+          if (st.drill || st.mode !== 'story' || !currentStep(st)?.step.syncDrill || st.progress.stepDone) return;
+          const solved = String(st.world.flags.syncSolved ?? '').split(',').filter(Boolean);
+          if (solved.includes(String(scene))) return;
           apply((w) => {
-            if (correct) w.flags.scenarioOk = ((w.flags.scenarioOk as number) ?? 0) + 1;
+            if (!correct) return;
+            w.flags.syncSolved = [...solved, scene].join(',');
+            w.flags.scenarioOk = Number(w.flags.scenarioOk ?? 0) + 1;
           }, { type: 'scenario', id: 'sync', action, correct });
         },
         quizAnswer: (id, correct) => {
+          if (get().drill) return;
           const q = get().quiz;
           set({ quiz: { answered: q.answered + 1, correct: q.correct + (correct ? 1 : 0), recent: [id, ...q.recent].slice(0, 50) } });
           apply(() => {}, { type: 'quiz', pair: id, correct }, { noTick: true, noHistory: true });
         },
         pauseAnswer: (qi, choice) => {
           const st = get();
-          if (!st.pause) return;
+          if (!st.pause || st.drill || !st.pause.questions[qi]) return;
           const qs = st.pause.questions.map((x, i) => (i === qi ? { ...x, choice } : x));
           set({ pause: { ...st.pause, questions: qs } });
           apply(() => {}, { type: 'pauseAnswer', kind: st.pause.questions[qi].kind, correct: choice === st.pause.questions[qi].answer }, { noTick: true, noHistory: true });
@@ -1360,7 +1447,7 @@ export const useGame = create<GameStore>()(
         setReduceMotion: (b) => set({ settings: { ...get().settings, reduceMotion: b } }),
         toggleSidebarPinned: () => set({ settings: { ...get().settings, sidebarPinned: !get().settings.sidebarPinned } }),
         clearProgress: () => {
-          set({ mode: 'story', history: [], progress: initialProgress(), unlockedWindows: [...BASE_WINDOWS], concepts: [], drill: null, scenario: null, pause: null, quiz: { answered: 0, correct: 0, recent: [] }, ui: initialUi(), sidebar: { open: false, tab: 'predict', expanded: { power: true } } });
+          set({ mode: 'story', history: [], progress: initialProgress(), unlockedWindows: [...BASE_WINDOWS], concepts: [], drill: null, scenario: null, pause: null, quiz: { answered: 0, correct: 0, recent: [] }, ui: { ...initialUi(), runKey: get().ui.runKey, nextToastId: get().ui.nextToastId }, sidebar: { open: false, tab: 'predict', expanded: { power: true } } });
           enterChapter(0);
           toast('进度已清空，回到序章', 'info');
         },
@@ -1377,8 +1464,9 @@ export const useGame = create<GameStore>()(
         mode: s.mode,
         world: s.world,
         progress: s.progress,
-        windows: s.windows,
-        focused: s.focused,
+        storySession: s.storySession,
+        windows: s.drill?.origin.windows ?? s.windows,
+        focused: s.drill?.origin.focused ?? s.focused,
         unlockedWindows: s.unlockedWindows,
         concepts: s.concepts,
         scenario: s.scenario,

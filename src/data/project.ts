@@ -7,6 +7,10 @@ export interface ProjectVariant {
   title?: string;
   dark?: boolean;
   filter?: 'none' | 'ok' | 'bug';
+  /** 第 3 章起点已预留筛选控件，由后续脚本启用。 */
+  filterSlot?: boolean;
+  /** 第 5 章待修复：添加任务后输入框仍有原文。 */
+  keepInput?: boolean;
   /** index.html 把输入框 id 改掉，而 app.js 没跟上 → 添加按钮报错 */
   brokenAdd?: boolean;
   /** app.js 引用了不存在的变量 → 点完成/删除时报错 */
@@ -74,7 +78,7 @@ function indexHtml(v: ProjectVariant): string {
   const heading = v.dark
     ? `    <div class="topbar">\n      <h1 id="app-title">${title}</h1>\n      <button type="button" id="theme-btn" class="theme-btn" data-gs-action="theme">🌙 深色模式</button>\n    </div>`
     : `    <h1 id="app-title">${title}</h1>`;
-  const filters = v.filter && v.filter !== 'none' ? `    <div class="filters">\n      <button type="button" data-filter="all" class="active">全部</button>\n      <button type="button" data-filter="open">未完成</button>\n    </div>\n` : '';
+  const filters = v.filterSlot || (v.filter && v.filter !== 'none') ? `    <div class="filters" hidden>\n      <button type="button" data-filter="all" class="active">全部</button>\n      <button type="button" data-filter="open">未完成</button>\n    </div>\n` : '';
   const clear = v.clearDone && v.clearDone !== 'none' ? `    <button type="button" id="clear-done-btn" class="clear-btn" data-gs-action="clearRequest">🧹 清除已完成</button>\n    <div id="confirm-bar" class="confirm-bar" hidden></div>\n` : '';
   const inputId = v.brokenAdd ? 'task-input' : 'todo-input';
   return `<!DOCTYPE html>
@@ -119,6 +123,7 @@ body {
 }
 .app {
   max-width: 420px;
+  overflow-wrap: anywhere;
   margin: 32px auto;
   padding: 24px;
   background: var(--card);
@@ -129,6 +134,7 @@ h1 { font-size: 24px; margin: 0 0 16px; }
 .todo-form { display: flex; gap: 8px; }
 #todo-input, #task-input {
   flex: 1;
+  min-width: 0;
   padding: 10px;
   border: 1px solid #d1d5db;
   border-radius: 8px;
@@ -137,6 +143,7 @@ h1 { font-size: 24px; margin: 0 0 16px; }
   color: var(--fg);
 }
 #add-btn {
+  flex-shrink: 0;
   padding: 10px 16px;
   border: none;
   border-radius: 8px;
@@ -230,6 +237,7 @@ h1 { font-size: 24px; margin: 0 0 16px; }
   align-items: center;
   flex-wrap: wrap;
 }
+.confirm-bar[hidden] { display: none; }
 .confirm-bar button {
   border: 1px solid #d1d5db;
   background: var(--card);
@@ -288,6 +296,7 @@ function appJs(v: ProjectVariant): string {
   if (v.filter && v.filter !== 'none') {
     extra += `let currentFilter = 'all';
 const filters = document.querySelector('.filters');
+filters.hidden = false;
 filters.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
@@ -429,8 +438,7 @@ form.addEventListener('submit', (e) => {
   e.preventDefault();
   const text = input.value.trim();
   if (!text) return;
-  addTodo(text);
-  input.value = '';
+  addTodo(text);${v.keepInput ? '' : `\n  input.value = '';`}
 });
 
 ${listHandler}

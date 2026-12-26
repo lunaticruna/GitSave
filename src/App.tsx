@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { useGame } from '@/store/game';
 import { TopBar } from './components/TopBar';
 import { CloudStrip, SpatialBar, Taskbar } from './components/Strips';
@@ -9,6 +10,7 @@ import { Toasts, ConfirmDialog } from './components/ui/Overlays';
 import { ChapterMap, ChapterComplete, SettingsModal, PauseModal, ReportModal, ConflictResolver, DiffModal } from './components/modals/Modals';
 
 export default function App() {
+  const [tasksOpen, setTasksOpen] = useState(() => !window.matchMedia('(max-width: 760px)').matches);
   const boot = useGame((s) => s.boot);
   const modal = useGame((s) => s.ui.modal);
   const reduce = useGame((s) => s.settings.reduceMotion);
@@ -16,9 +18,10 @@ export default function App() {
     boot();
   }, [boot]);
   return (
-    <div className={`flex h-screen flex-col overflow-hidden ${reduce ? 'reduce-motion' : ''}`}>
-      <TopBar />
-      <div className="flex min-h-0 flex-1">
+    <MotionConfig reducedMotion={reduce ? 'always' : 'user'}>
+    <div className={`flex h-dvh flex-col overflow-hidden ${reduce ? 'reduce-motion' : ''}`}>
+      <TopBar tasksOpen={tasksOpen} onToggle={() => setTasksOpen(v => !v)} />
+      <div className="relative flex min-h-0 flex-1">
         <div className="relative flex min-w-0 flex-1 flex-col">
           <CloudStrip />
           <Workspace />
@@ -26,7 +29,10 @@ export default function App() {
           <Taskbar />
           <BlackoutSidebar />
         </div>
-        <StoryPanel />
+        {tasksOpen && <button aria-label="返回工作台" className="absolute inset-0 z-20 hidden bg-ink/20 max-[760px]:block" onClick={() => setTasksOpen(false)} />}
+        <div id="tasks" className="task-dock" hidden={!tasksOpen}>
+          <StoryPanel />
+        </div>
       </div>
       <Toasts />
       <ConfirmDialog />
@@ -38,5 +44,6 @@ export default function App() {
       <ConflictResolver />
       <DiffModal />
     </div>
+    </MotionConfig>
   );
 }

@@ -3,10 +3,11 @@ import type { ChapterDef } from '../types';
 import { C, T } from '../cond';
 import { createWorld, commitAll, publishAll, friendClone, friendCommitAndPush, friendPull, newMachine, say, recordTest } from '@/engine/world';
 import { buildProject, detectVariant, DEMO_ENV } from '@/data/project';
-import { createBranch, switchBranch, writeFiles, MAIN, syncState, changes, versionFiles } from '@/engine/git';
+import { createBranch, switchBranch, writeFiles, MAIN, changes, versionFiles, stageFiles, testResultFor } from '@/engine/git';
 import { hashFiles } from '@/engine/hash';
 import { activeMachine } from '@/engine/predictor';
-import type { FileMap } from '@/engine/types';
+import type { FileMap, PullRequest, World } from '@/engine/types';
+import { isIgnored, parseIgnore } from '@/engine/gitignore';
 
 const T1 = '待办清单';
 const V1 = buildProject({ title: T1 });
@@ -154,8 +155,8 @@ export const CH11: ChapterDef = {
         friendPull(w, MAIN);
       },
       question: { id: 'ch11q', prompt: '错误已经上传，朋友也拿到了。怎么修？', options: ['撤销那次提交并强推覆盖历史', '走修复分支和 Pull Request', '让朋友自己回退'], answer: 1, explain: '已经共享的提交不要改写历史（别人手里的路线图会对不上）。用新的提交修复，走 PR 让大家看到。' },
-      task: '新建路线 fix/delete-button → 让 AI「请修好删除按钮」→ 提交 → Push → 发 PR（base main）→ 请朋友审查 → 合并。',
-      hints: ['Current Branch → New branch：fix/delete-button', '聊天 → 🛠 请修好删除按钮；勾选，提交「修复删除按钮」，Push origin', 'GitHub 网页 → New pull request（base main ← fix/delete-button）→ Request review → Merge'],
+      task: '新建路线 fix/delete-button → 让 AI「请修好删除按钮」→ 提交 → Push → 发 PR（base main）→ 请朋友审查 → 运行应用，添加、完成、删除各一次 → 合并。',
+      hints: ['Current Branch → 新建路线：fix/delete-button', '聊天 → 🛠 请修好删除按钮；勾选，提交「修复删除按钮」，Push origin', 'GitHub 网页 → New pull request（base main ← fix/delete-button）→ Request review → 运行验收 → Merge'],
       open: ['git', 'chat', 'github'],
       track: T.all(T.when(C.pr('merge'), T.set('s11merged'))),
       done: (w) => w.remote.pullRequests.some((p) => p.head === 'fix/delete-button' && p.state === 'merged'),
@@ -177,8 +178,8 @@ export const CH11: ChapterDef = {
         { who: 'friend', text: '紧急！README 里「待办清单」写成了「待待清单」，客户看到了！' },
         { who: 'ai', text: '可你 app.js 改到一半……先临时收起（Stash）吧。' },
       ],
-      task: '在编辑器里打开 app.js，在第一行后面加一句 console.log("调试中"); 并保存 → 然后 Branch → Stash changes 把它临时收起。',
-      hints: ['编辑器打开 app.js，加一行 console.log("调试中");，Ctrl+S', '存档管理器 → Branch → Stash changes', '工作台变干净了；默认只收已跟踪文件的修改'],
+      task: '在编辑器里打开 app.js，在第一行后面加一句 console.log("调试中"); 并保存 → 然后点存档管理器顶部的 Stash ▾ 把它临时收起。',
+      hints: ['编辑器打开 app.js，加一行 console.log("调试中");，Ctrl+S', '存档管理器顶部 → Stash ▾ → 临时收起', '工作台变干净了；默认只收已跟踪文件的修改'],
       open: ['editor', 'git'],
       done: C.stash(),
       concepts: ['stash'],
@@ -271,11 +272,22 @@ export const CH12: ChapterDef = {
       task: '打开历史图，对照两条路线的形状和编号。',
       hints: ['历史图里 merge-demo 有汇合点，rebase-demo 是直线', 'rebase-demo 上的 A、B 带有 ′ 标记', 'merge-demo 上的 A、B 保留原编号'],
       open: ['history'],
-      done: (w, e) => e.type === 'openWindow' && e.window === 'history' && !!w.flags['answered:ch12q2'],
+      track: T.when(C.openWindow('history'), T.set('sawHistory')),
+      done: C.and(C.flag('sawHistory'), C.flag('answered:ch12q2')),
       summary: 'Merge 修一座桥：保留分叉形状，加汇合点，编号不变。Rebase 换起点：直线，编号全变。朋友仍拿着旧路线图时，不要随意改写共享提交。毕业挑战不考 Rebase。',
     },
   ],
 };
+
+/** 既检查历史快照里的规则，也检查工作台是否确实保留并忽略了 .env。 */
+function excludesEnv(files: FileMap) {
+  return !('.env' in files) && isIgnored('.env', parseIgnore(files['.gitignore']));
+}
+
+function envIgnoredLocally(w: World) {
+  const r = activeMachine(w).repo;
+  return !!r && changes(r).ignored.some((s) => s.path === '.env');
+}
 
 export const CH13: ChapterDef = {
   id: 'ch13',
@@ -307,8 +319,14 @@ export const CH13: ChapterDef = {
       task: '打开 .gitignore，加一行 .env 并保存；确认 .env 从 Changes 里消失（变成“已忽略”）；然后只提交 app.js 和 .gitignore，说明「接入示例配置（忽略 .env）」。',
       hints: ['编辑器打开 .gitignore，加一行 .env，保存', '.env 变成“已忽略”，不再出现在待提交列表', '勾选 app.js 和 .gitignore（不要勾 .env），创建存档'],
       open: ['editor', 'git'],
-      done: C.commit((w, e) => !e.files.includes('.env') && (activeMachine(w).repo?.commits[e.id]?.files['.gitignore'] ?? '').includes('.env')),
-      wrong: [{ when: C.commit((_w, e) => e.files.includes('.env')), text: '这次存档把 .env 收进去了。真实世界里密钥一旦上传就应立即撤销或轮换。可以用「回到上一步」重来。' }],
+      done: C.commit((w, e) => {
+        const files = activeMachine(w).repo!.commits[e.id].files;
+        return envIgnoredLocally(w) && excludesEnv(files) && !!detectVariant(files).envComment;
+      }),
+      wrong: [
+        { when: C.commit((_w, e) => e.files.includes('.env')), text: '这次存档把 .env 收进去了。真实世界里密钥一旦泄漏就应立即撤销或轮换。可以用「回到上一步」重来。' },
+        { when: C.commit(), text: '请确认 .gitignore 里单独一行写着 .env，行首不要加 #。把遗漏的 app.js 或 .gitignore 的改动也提交。' },
+      ],
       concepts: ['gitignore', 'secret'],
       animation: 'gitignore',
       success: '存档里有 app.js 和 .gitignore，没有 .env。停电侧栏会提示它“只在本机，需单独妥善保管”。',
@@ -322,17 +340,31 @@ export const CH13: ChapterDef = {
       ],
       setup: (w) => {
         const m = w.machines.home;
-        commitAll(w, m, '添加本地配置', 'ai', { '.env.local': DEMO_ENV.replace('API_KEY', 'LOCAL_KEY'), '.gitignore': m.repo!.worktree['.gitignore'] + '.env.local\n' });
+        // 先明确把示例 .env.local 纳入跟踪，再写入规则。已忽略的 .env 不可被一起收进来。
+        m.repo = stageFiles(writeFiles(m.repo!, { '.env.local': DEMO_ENV.replace('API_KEY', 'LOCAL_KEY') }), ['.env.local']);
+        commitAll(w, m, '添加本地配置', 'ai', { '.gitignore': m.repo.worktree['.gitignore'].trimEnd() + '\n.env.local\n' });
       },
       task: '在文件管理器里对 .env.local 点「移出跟踪（保留本地文件）」，然后回到存档管理器提交这次变更。',
-      hints: ['它已经被跟踪，所以不会出现在 Changes 列表里——去文件管理器找', '文件管理器里 .env.local 这一行右侧（鼠标移上去）有「移出跟踪」', '.env.local 显示为“准备区：已删除”，但文件还在；勾选它，提交「移出跟踪 .env.local」'],
+      hints: ['它已经被跟踪，所以不会出现在 Changes 列表里——去文件管理器找', '文件管理器里 .env.local 这一行右侧（鼠标移上去）有「移出跟踪」', '.env.local 显示为“准备区：已删除”，但文件还在；保持勾选，直接提交「移出跟踪 .env.local」'],
       open: ['explorer', 'git'],
-      done: C.commit((w, e) => e.files.includes('.env.local') && !((w.machines.home.repo?.commits[e.id]?.files ?? {})['.env.local'] !== undefined) && (w.machines.home.repo?.worktree['.env.local'] ?? '') !== ''),
+      done: C.commit((w, e) => {
+        const r = activeMachine(w).repo!;
+        const files = r.commits[e.id].files;
+        return e.files.includes('.env.local') && !('.env.local' in files) && !!r.worktree['.env.local']
+          && excludesEnv(files) && isIgnored('.env.local', parseIgnore(files['.gitignore']));
+      }),
       success: '本地文件还在，但不再被跟踪。历史里旧的存档仍包含它——删除当前文件无法抹掉历史。真实密钥一旦泄漏应立即撤销或轮换。',
       summary: '.gitignore 让文件不进存档，但不会自动停止跟踪；已跟踪的用“移出跟踪”。真实密钥一旦泄漏，立即撤销或轮换。接下来：毕业挑战。',
     },
   ],
 };
+
+const graduationPr = (p: PullRequest) => p.base === MAIN && p.head !== MAIN && p.linkedIssue === 1;
+
+function reviewedFix(p: PullRequest) {
+  const last = p.reviews.filter((r) => r.state !== 'commented').at(-1);
+  return graduationPr(p) && last?.state === 'approved' && p.reviews.some((r) => r.state === 'changes_requested');
+}
 
 export const GRADUATION: ChapterDef = {
   id: 'grad',
@@ -377,8 +409,8 @@ export const GRADUATION: ChapterDef = {
       dialogue: [{ who: 'friend', text: '你的新电脑上还没有项目哦。' }],
       task: '在新电脑上取得工程，运行一次应用。',
       hints: ['存档管理器 → Clone repository', '取得后点 ▶ 运行应用', '如果有未保存的输入，先保存'],
-      track: T.all(T.when(C.clone(), T.set('g1clone')), T.when(C.run(), T.set('g1run'))),
-      done: (w) => !!w.flags.g1clone && !!w.flags.g1run,
+      track: T.when(C.clone(), T.set('g1clone')),
+      done: (w, e) => !!w.flags.g1clone && w.at === 'other' && e.type === 'run',
     },
     {
       id: 'g2', title: '阅读委托', objective: '读 Issue',
@@ -392,13 +424,13 @@ export const GRADUATION: ChapterDef = {
       dialogue: [],
       task: '确认 main 是最新的。',
       hints: ['Fetch origin 看看有没有 ↓ 数字', 'Pull origin', '如果提示已是最新，也算完成'],
-      done: C.pull(),
+      done: (w, e) => e.type === 'pull' && activeMachine(w).repo?.HEAD === MAIN && ['uptodate', 'ff', 'merge'].includes(e.result),
     },
     {
       id: 'g4', title: '开实验路线', objective: 'Branch',
       dialogue: [],
       task: '从 main 开一条实验路线（名字自定，建议 feature/clear-done）。',
-      hints: ['Current Branch → New branch', '不要直接在 main 上做', ''],
+      hints: ['Current Branch → 新建路线', '不要直接在 main 上做', ''],
       done: C.branch(),
     },
     {
@@ -406,7 +438,7 @@ export const GRADUATION: ChapterDef = {
       dialogue: [],
       task: '让 AI 实现这个功能。',
       hints: ['聊天窗口里有「🧹 请实现委托」', 'AI 说做完了，别急着信', ''],
-      done: C.aiRequest('clear-done-v1'),
+      done: C.and(C.aiRequest('clear-done-v1'), C.worktreeContains('index.html', 'clear-done-btn')),
     },
     {
       id: 'g6', title: '检查差异', objective: 'Diff',
@@ -419,19 +451,20 @@ export const GRADUATION: ChapterDef = {
       id: 'g7', title: '排除秘密', objective: '.gitignore',
       dialogue: [],
       task: 'AI 顺手生成的 .env 不能进存档：把它写进 .gitignore，并确认它不在待提交列表里。',
-      hints: ['Changes 里有一个 .env', '编辑 .gitignore 加一行 .env（或 .env.*）', '保存后 .env 显示为“已忽略”'],
-      done: (w) => {
-        const r = activeMachine(w).repo;
-        const ig = r?.worktree['.gitignore'] ?? '';
-        return ig.includes('.env') && (r?.worktree['.env'] !== undefined ? changes(r).ignored.some((s) => s.path === '.env') : true);
-      },
+      hints: ['Changes 里有一个 .env', '编辑 .gitignore，单独加一行 .env', '保存后 .env 显示为“已忽略”'],
+      done: envIgnoredLocally,
     },
     {
       id: 'g8', title: '提交', objective: 'Commit（不含 .env）',
       dialogue: [],
       task: '提交改动（说明里写清楚做了什么），不要包含 .env。',
       hints: ['勾选 index.html、style.css、app.js、.gitignore', 'Summary 写「实现清除已完成」之类', 'Commit'],
-      done: C.commit((w, e) => !e.files.includes('.env') && (activeMachine(w).repo?.commits[e.id]?.files['.gitignore'] ?? '').includes('.env')),
+      done: C.commit((w, e) => {
+        const r = activeMachine(w).repo!;
+        const files = r.commits[e.id].files;
+        return r.HEAD !== MAIN && excludesEnv(files) && !!files['index.html']?.includes('clear-done-btn')
+          && !!files['app.js']?.includes('clearBtn.addEventListener');
+      }),
     },
     {
       id: 'g9', title: '推送', objective: 'Push',
@@ -445,14 +478,17 @@ export const GRADUATION: ChapterDef = {
       dialogue: [],
       task: '发起 Pull Request：来源是你的实验路线，目标是 main；说明里关联 Issue #1。',
       hints: ['GitHub 网页 → Pull requests → New pull request', 'base: main ← compare: 你的路线', '说明里写 Closes #1'],
-      done: (w, e) => e.type === 'pr' && e.action === 'create' && w.remote.pullRequests.some((p) => p.base === MAIN && p.head !== MAIN && p.state === 'open'),
+      done: (w, e) => {
+        const pr = w.remote.pullRequests.at(-1);
+        return e.type === 'pr' && e.action === 'create' && !!pr && graduationPr(pr) && pr.state === 'open';
+      },
     },
     {
       id: 'g11', title: '处理审查', objective: 'Review → fix → push',
       dialogue: [],
       task: '请朋友审查；按审查意见让 AI 修复，提交并推到同一条路线；再请朋友批准。',
       hints: ['PR 页面 → Request review', '聊天 → 🛠 按审查意见修复 → 提交 → Push origin', '再 Request review，朋友会批准'],
-      done: (w) => w.remote.pullRequests.some((p) => p.state === 'open' && p.reviews.some((r) => r.state === 'approved') && p.reviews.some((r) => r.state === 'changes_requested')),
+      done: (w) => w.remote.pullRequests.some((p) => p.state === 'open' && reviewedFix(p) && w.remote.branches[p.head] !== p.headAtCreate),
     },
     {
       id: 'g12', title: '测试取消和确认两条路径', objective: '测试',
@@ -466,7 +502,16 @@ export const GRADUATION: ChapterDef = {
       dialogue: [],
       task: '合并 PR；然后切回 main，Pull，确认正式版已有新功能。',
       hints: ['PR 页面 → Merge pull request', 'Current Branch → main', 'Pull origin'],
-      done: (w) => w.remote.pullRequests.some((p) => p.state === 'merged' && p.head !== MAIN) && activeMachine(w).repo?.HEAD === MAIN && syncState(activeMachine(w).repo!, MAIN).ahead === 0 && syncState(activeMachine(w).repo!, MAIN).behind === 0,
+      done: (w) => {
+        // 尚未 Fetch 时，旧的 origin/main 与本机 main 一样，云端却可能早已合并。
+        const r = activeMachine(w).repo;
+        if (w.at !== 'other' || r?.HEAD !== MAIN || r.branches[MAIN] !== w.remote.branches[MAIN]) return false;
+        const files = r.commits[r.branches[MAIN]].files;
+        return w.remote.issues.some((issue) => issue.id === 1 && issue.state === 'closed')
+          && w.remote.pullRequests.some((p) => p.state === 'merged' && reviewedFix(p))
+          && excludesEnv(files) && !!files['app.js']?.includes("'confirm-yes'")
+          && testResultFor(w.tests, hashFiles(files)) === 'pass';
+      },
     },
   ],
 };

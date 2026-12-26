@@ -28,6 +28,7 @@ export function aiPatch(w: World, change: ProjectVariant, files?: (keyof FileMap
 }
 
 function refuseIfDirty(w: World, files: string[]): string | null {
+  if (!activeMachine(w).repo) return '这台电脑还没有项目。先在存档管理器点「取得项目」（Clone），再来找我。';
   const dirty = unsavedBuffers(activeMachine(w)).filter((f) => files.includes(f));
   return dirty.length ? `你在编辑器里改了 ${dirty.join('、')} 还没保存，我先不动它。保存或放弃后再叫我。` : null;
 }
@@ -58,8 +59,9 @@ export const AI_PROMPTS: Record<string, AiPromptDef> = {
     label: '➕ 请添加：只看未完成任务',
     requires: (w) => refuseIfDirty(w, ALL),
     run: (w) => {
-      const title = '小助手的待办清单';
-      aiPatch(w, { filter: 'ok', title }, ['index.html', 'style.css', 'app.js']);
+      // 标题改动仅在 HTML。单独存档脚本和样式仍能启用原有控件。
+      aiPatch(w, { filter: 'ok' }, ['style.css', 'app.js']);
+      aiPatch(w, { title: '小助手的待办清单' }, ['index.html']);
       say(w, 'ai', '搞定！加了「全部 / 未完成」筛选，一共改了 3 个文件。要不要顺便看看效果？');
     },
   },
@@ -161,8 +163,9 @@ export const AI_PROMPTS: Record<string, AiPromptDef> = {
     id: 'explain-status',
     label: '🤔 现在的状态帮我总结一下？',
     run: (w) => {
-      const repo = activeRepo(w);
-      say(w, 'ai', repo.initialized ? '我看了一下：改动要先「创建存档」才会进入历史，再「上传」才会到云端。点右上角的 ⚡ 可以看到详细预测。' : '这个文件夹还没有档案室，文件改坏了可没有后悔药。要先建一个吗？');
+      const repo = activeMachine(w).repo;
+      if (!repo) return say(w, 'ai', w.remote.exists ? '这台电脑上没有项目，先从云端取得一份（Clone）。' : '先在旧电脑上把项目发布到 GitHub，新电脑才能取得它。');
+      say(w, 'ai', repo.initialized ? '我看了一下：改动要先「创建存档」才会进入历史，再「上传」才会到云端。点顶部的 ⚡ 可以看到详细预测。' : '这个文件夹还没有档案室，文件改坏了可没有后悔药。要先建一个吗？');
     },
   },
   'explain-friend': {

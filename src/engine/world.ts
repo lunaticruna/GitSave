@@ -1,7 +1,7 @@
 // World 构造与剧情用的辅助函数（在草稿 World 上原地修改）。
 
 import type { Author, ChatWho, Commit, FileMap, Machine, Meta, World } from './types';
-import { MAIN, commitIndex, fetchFromRemote, initRepo, mergeBranch, pushToRemote, stageFiles, cloneRemote, writeFiles } from './git';
+import { MAIN, changes, commitIndex, fetchFromRemote, initRepo, mergeBranch, pushToRemote, stageFiles, cloneRemote, writeFiles } from './git';
 import { buildProject } from '@/data/project';
 
 export function newMachine(id: string, label: string): Machine {
@@ -42,8 +42,7 @@ export function createWorld(): World {
 }
 
 export function meta(w: World): Meta {
-  w.seq += 1;
-  return { time: w.clock, seq: w.seq };
+  return { time: w.clock, nextSeq: () => ++w.seq };
 }
 
 export function tick(w: World): void {
@@ -63,8 +62,9 @@ export function commitAll(w: World, m: Machine, message: string, author: Author,
   if (!m.repo) m.repo = initRepo();
   m.repo.initialized = true;
   if (files) m.repo = writeFiles(m.repo, files);
-  const all = [...new Set([...Object.keys(m.repo.worktree), ...Object.keys(m.repo.index)])];
-  m.repo = stageFiles(m.repo, all);
+  // 和存档管理器的“全选”保持一致：已忽略的新文件不能被剧情自动收进历史。
+  const { unstaged, untracked } = changes(m.repo);
+  m.repo = stageFiles(m.repo, [...unstaged, ...untracked].map((s) => s.path));
   const r = commitIndex(m.repo, message, author, meta(w));
   if (!r.ok) return null;
   m.repo = r.value.repo;

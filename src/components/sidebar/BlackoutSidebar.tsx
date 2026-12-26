@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { Zap, Pin, PinOff, X, HardDrive, Bot, Users, ChevronRight, Check, Circle, AlertTriangle, Info, FlaskConical, ArrowRight, RotateCcw, Play, Undo2 } from 'lucide-react';
 import { useGame } from '@/store/game';
 import { useActiveWorld, usePrediction } from '../utils';
-import type { Prediction, PredAction } from '@/engine/predictor';
-import { DRILL_INFO, DRILL_KINDS, type DrillKind } from '@/engine/drill';
+import { activeMachine, unsavedBuffers, type Prediction, type PredAction } from '@/engine/predictor';
+import { DRILL_INFO, DRILL_KINDS, describeSnapshot, itemOutcome, type DrillItem, type DrillKind } from '@/engine/drill';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { Term } from '../ui/Term';
 
@@ -70,7 +70,8 @@ function PredictView() {
   const expanded = useGame((s) => s.sidebar.expanded);
   const drill = !!useGame((s) => s.drill);
   const gitUnlocked = useGame((s) => s.unlockedWindows.includes('git'));
-  const remote = useActiveWorld().remote;
+  const world = useActiveWorld();
+  const remote = world.remote;
 
   const runAction = (a: PredAction) => {
     const nav = (window: 'git' | 'editor' | 'preview' | 'history', text: string) => {
@@ -79,7 +80,8 @@ function PredictView() {
     };
     switch (a.kind) {
       case 'save':
-        g.saveFile(a.detail ?? undefined);
+        if (a.detail) g.saveFile(a.detail);
+        else for (const path of unsavedBuffers(activeMachine(world))) g.saveFile(path);
         break;
       case 'commit':
         nav(gitUnlocked ? 'git' : 'preview', gitUnlocked ? '在存档管理器勾选要存档的文件，写说明，点「创建存档」。' : '还没解锁存档管理器：先把文件保存好，下一章会学到。');
@@ -104,6 +106,7 @@ function PredictView() {
         break;
       case 'test':
         g.run();
+        g.openWindow('preview');
         break;
       case 'restore':
         if (a.detail) g.confirm({ title: '把工作台恢复到这个存档？', body: '工作台文件会变成该存档的内容；未存档的修改会丢。历史和路线不变。', confirmLabel: '恢复工作台', danger: true, onConfirm: () => g.restoreCommit(a.detail!) });
@@ -144,7 +147,7 @@ function PredictView() {
       )}
       <div className="flex items-center gap-2 text-[11.5px] text-ink-3">
         <span>上次检查云端：{p.lastChecked ?? '还没检查过'}</span>
-        {remote.exists && !drill && (
+        {remote.exists && activeMachine(world).repo?.initialized && !drill && (
           <button type="button" className="chip" onClick={() => runAction({ label: '再查一次', kind: 'fetch' })}>
             <Term k="fetch" />
           </button>
@@ -192,7 +195,7 @@ const GUESS_LABEL: Record<DrillKind, [string, string]> = {
   power: ['还在', '丢了'],
   disk: ['能找回', '找不回'],
   ai: ['能用', '不能用'],
-  friend: ['能看到 / 已更新', '看不到 / 没更新'],
+  friend: ['能看到', '看不到'],
 };
 
 function DrillPanel() {
@@ -202,10 +205,25 @@ function DrillPanel() {
   const setGuess = useGame((s) => s.drillSetGuess);
   const kind = d?.kind ?? 'power';
   const info = DRILL_INFO[kind];
-  const labels = GUESS_LABEL[kind];
+  const labels = (item: DrillItem) => {
+    if (item.kind === 'friendlocal') return ['包含', '不包含'];
+    if (kind === 'ai' && item.kind === 'file') return ['保留', '丢失'];
+    return GUESS_LABEL[kind];
+  };
   const run = useGame((s) => s.run);
   const openWindow = useGame((s) => s.openWindow);
-  const headCommitOf = (id?: string) => (id ? d?.world.machines.home.repo?.commits[id] : undefined);
+  const after = d?.phase === 'result' ? describeSnapshot(d.world) : null;
+  // 演练结果固定在事故发生时。AI 题可恢复并亲测，追加的验收记录只影响对应内容。
+  const results = d?.results?.map((r) => kind === 'ai' && r.item.commitId
+    ? { ...r, outcome: itemOutcome(r.item, d.world, kind) }
+    : r) ?? [];
+  const scored = results.filter((r) => r.guessed !== undefined && r.outcome.survived !== null);
+  const restoreAndRun = (id: string) => {
+    g.drillRestore(id);
+    run();
+    openWindow('preview');
+    g.toggleSidebar(false);
+  };
 
   return (
     <div className="space-y-3" data-testid="drill-panel">
@@ -237,14 +255,14 @@ function DrillPanel() {
                       <div>{it.label}</div>
                       <div className="text-[11px] text-ink-3">{it.hint}</div>
                     </div>
-                    <div className="flex shrink-0 gap-1" role="group" aria-label={it.label}>
+                    {it.id !== 'none' && <div className="flex shrink-0 gap-1" role="group" aria-label={it.label}>
                       <button type="button" className={`chip ${d.guess[it.id] === true ? 'chip-on' : ''}`} onClick={() => setGuess(it.id, true)} aria-pressed={d.guess[it.id] === true}>
-                        {labels[0]}
+                        {labels(it)[0]}
                       </button>
                       <button type="button" className={`chip ${d.guess[it.id] === false ? 'chip-on' : ''}`} onClick={() => setGuess(it.id, false)} aria-pressed={d.guess[it.id] === false}>
-                        {labels[1]}
+                        {labels(it)[1]}
                       </button>
-                    </div>
+                    </div>}
                   </div>
                 ))}
               </div>
@@ -275,62 +293,52 @@ function DrillPanel() {
             </>
           )}
 
-          {d.phase === 'result' && d.results && (
+          {d.phase === 'result' && after && (
             <>
               <div className="grid grid-cols-2 gap-1.5 text-[11.5px]">
-                <div className="card">
-                  <div className="mb-1 font-semibold">事前</div>
-                  <div>文件：{d.before.files.length}</div>
-                  <div>未保存输入：{d.before.buffers.length}</div>
-                  <div>存档：{d.before.commits.length}</div>
-                  <div>待办：{d.before.todos}</div>
-                  <div>路线：{d.before.branches.join('；') || '无'}</div>
-                </div>
-                <div className="card">
-                  <div className="mb-1 font-semibold">事后（实际）</div>
-                  {(() => {
-                    const m = d.world.at === 'other' && d.world.machines.other ? d.world.machines.other : d.world.machines.home;
-                    const r = m.repo;
-                    return (
-                      <>
-                        <div>文件：{Object.keys(r?.worktree ?? {}).length}</div>
-                        <div>未保存输入：{Object.keys(m.editor.buffers).length}</div>
-                        <div>存档：{r?.initialized ? Object.keys(r.commits).length : 0}</div>
-                        <div>待办：{m.todos.length}</div>
-                        <div>路线：{r?.initialized ? Object.entries(r.branches).map(([b, id]) => `${b}→#${r.commits[id]?.seq}`).join('；') : '无'}</div>
-                      </>
-                    );
-                  })()}
-                </div>
-              </div>
-              <div className="space-y-1.5" data-testid="drill-results">
-                {d.results.map((r) => (
-                  <div key={r.item.id} className={`callout border-l-4 ${r.outcome.survived ? 'callout-ok border-olive' : 'callout-warn border-amber'}`}>
-                    <div className="flex items-start gap-1.5 text-[12.5px]">
-                      <span className="shrink-0 font-semibold">{r.guessed === undefined ? <Circle size={12} className="mt-1 text-ink-3" /> : r.guessed === r.outcome.survived ? <Check size={13} className="mt-0.5 text-olive" /> : <X size={13} className="mt-0.5 text-rose" />}</span>
-                      <div>
-                        <div>
-                          {r.item.label}：<strong>{r.outcome.survived ? labels[0] : labels[1]}</strong>
-                          <span className="ml-1 text-[11px] text-ink-3">{r.guessed === undefined ? '（没猜）' : r.guessed === r.outcome.survived ? '猜对了' : '猜错了'}</span>
-                        </div>
-                        <div className="text-[11.5px] text-ink-2">{r.outcome.note}</div>
-                        {kind === 'ai' && r.item.commitId && r.outcome.survived && (
-                          <div className="mt-1 flex gap-1">
-                            <button type="button" className="btn btn-sm" onClick={() => g.drillRestore(r.item.commitId!)} data-testid={`drill-restore-${r.item.commitId}`}>
-                              <Undo2 size={11} /> 恢复工作台到 #{headCommitOf(r.item.commitId)?.seq}
-                            </button>
-                            <button type="button" className="btn btn-sm" onClick={() => { run(); openWindow('preview'); }}>
-                              <Play size={11} /> 运行验证
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                {[d.before, after].map((snap, index) => (
+                  <div className="card" key={index}>
+                    <div className="mb-1 font-semibold">{index ? '事后（当前副本）' : '事前'}</div>
+                    <div>文件：{snap.files.length}</div>
+                    <div>未保存输入：{snap.buffers.length}</div>
+                    <div>存档：{snap.commits.length}</div>
+                    <div>待办：{snap.todos}</div>
+                    <div>路线：{snap.branches.join('；') || '无'}</div>
                   </div>
                 ))}
               </div>
+              <p className="text-[12px] text-ink-2">
+                {kind === 'ai' ? '只有实际测试过的版本才有结论。可以恢复存档，亲自试一遍。' : '结果来自实际恢复出来的文件和存档，对比的是事故发生时的版本。'}
+              </p>
+              <div className="space-y-1.5" data-testid="drill-results">
+                {results.map(({ item, outcome, guessed }) => {
+                  const unknown = outcome.survived === null;
+                  const unscored = guessed === undefined || unknown;
+                  const right = guessed === outcome.survived;
+                  const commit = item.commitId && activeMachine(d.world).repo?.commits[item.commitId];
+                  return (
+                    <div key={item.id} className={`callout border-l-4 ${unknown ? 'callout-info border-sky' : outcome.survived ? 'callout-ok border-olive' : 'callout-warn border-amber'}`}>
+                      <div className="flex items-start gap-1.5 text-[12.5px]">
+                        <span className="shrink-0 font-semibold">{unscored ? <Circle size={12} className="mt-1 text-ink-3" /> : right ? <Check size={13} className="mt-0.5 text-olive" /> : <X size={13} className="mt-0.5 text-rose" />}</span>
+                        <div>
+                          <div>
+                            {item.label}：<strong>{unknown ? (item.id === 'none' ? '跳过' : '未验证') : labels(item)[outcome.survived ? 0 : 1]}</strong>
+                            <span className="ml-1 text-[11px] text-ink-3">{unknown ? '（不计分）' : unscored ? '（没猜）' : right ? '猜对了' : '猜错了'}</span>
+                          </div>
+                          <div className="text-[11.5px] text-ink-2">{outcome.note}</div>
+                          {kind === 'ai' && commit && (
+                            <button type="button" className="btn btn-sm mt-1" onClick={() => restoreAndRun(commit.id)} data-testid={`drill-restore-${commit.id}`}>
+                              <Undo2 size={11} /> 恢复到 #{commit.seq} 并运行验证
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
               <div className="text-[12px] text-ink-2">
-                猜对 {d.results.filter((r) => r.guessed !== undefined && r.item.id !== 'none' && r.guessed === r.outcome.survived).length} / {d.results.filter((r) => r.guessed !== undefined && r.item.id !== 'none').length}。结果来自实际恢复出来的文件和存档。
+                {scored.length ? `猜对 ${scored.filter((r) => r.guessed === r.outcome.survived).length} / ${scored.length}。` : '本次没有可计分的猜测。'}跳过和未验证的项目不计分。
               </div>
             </>
           )}

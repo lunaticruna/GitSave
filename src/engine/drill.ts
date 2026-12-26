@@ -1,9 +1,9 @@
 // 可玩的事故演练：在 World 的隔离副本上模拟事故，结果从实际恢复出来的文件/提交得出。
 // “回到演练前”是游戏才有的教学能力，真实电脑没有。
 
-import type { Commit, RepoState, World } from './types';
-import { activeMachine, unsavedBuffers } from './predictor';
-import { changes, cloneRemote, emptyRepo, headId, reachable, writeFiles, testResultFor } from './git';
+import type { Commit, World } from './types';
+import { activeMachine, remoteHasCommit, unsavedBuffers } from './predictor';
+import { changes, cloneRemote, headId, reachable, writeFiles, testResultFor } from './git';
 import { hashFiles } from './hash';
 import { breakAppJs } from '@/data/project';
 import { newMachine } from './world';
@@ -17,12 +17,16 @@ export interface DrillItem {
   label: string;
   hint: string;
   path?: string;
+  /** 创建题目时固定内容，避免后续把换机取回的旧文件当成原来的修改。 */
+  original?: string;
+  staged?: boolean;
   commitId?: string;
   branch?: string;
 }
 
 export interface DrillOutcome {
-  survived: boolean;
+  /** null 表示证据不足，不能按猜错计分。 */
+  survived: boolean | null;
   note: string;
 }
 
@@ -70,7 +74,8 @@ export function drillItems(world: World, kind: DrillKind): DrillItem[] {
   const savedUncommitted = cs ? cs.unstaged.map((s) => s.path) : [];
   const untracked = cs ? cs.untracked.map((s) => s.path) : Object.keys(repo?.worktree ?? {});
   const ignored = cs ? cs.ignored.map((s) => s.path) : [];
-  const dirty = [...new Set([...savedUncommitted, ...untracked])];
+  const staged = cs?.staged.map((s) => s.path) ?? [];
+  const dirty = [...new Set([...savedUncommitted, ...staged])];
 
   if (kind === 'friend') {
     const access = world.remote.visibility === 'public' || world.remote.friendAccess;
@@ -117,7 +122,14 @@ export function drillItems(world: World, kind: DrillKind): DrillItem[] {
   }
 
   for (const f of unsaved) items.push({ id: `buf-${f}`, kind: 'buffer', label: `编辑器里「${f}」未保存的输入`, hint: '输入只在编辑器里，还是已经写进文件？', path: f });
-  for (const f of savedUncommitted) items.push({ id: `file-${f}`, kind: 'file', label: `已保存到「${f}」的修改（还没存档）`, hint: '保存在硬盘 ≠ 进入存档', path: f });
+  for (const f of savedUncommitted) {
+    const original = repo?.worktree[f];
+    items.push({ id: `file-${f}`, kind: 'file', label: original === undefined ? `工作台中删除「${f}」的操作` : `已保存到「${f}」的修改（还没存档）`, hint: '保存在硬盘 ≠ 进入存档', path: f, original });
+  }
+  for (const f of staged) {
+    const original = repo?.index[f];
+    items.push({ id: `stage-${f}`, kind: 'file', label: original === undefined ? `准备区中删除「${f}」的操作` : `准备区里「${f}」的这一版内容`, hint: '准备区和工作台里的内容可能不同', path: f, original, staged: true });
+  }
   for (const f of untracked) items.push({ id: `un-${f}`, kind: 'untracked', label: `新文件「${f}」（未跟踪）`, hint: '它进入过存档吗？', path: f });
   if (kind === 'disk') for (const f of ignored) items.push({ id: `ig-${f}`, kind: 'ignored', label: `被忽略的文件「${f}」`, hint: '忽略规则让它不进存档；这可能是对的', path: f });
   if (repo?.initialized) {
@@ -144,7 +156,7 @@ export function applyDisaster(world: World, kind: DrillKind): World {
   const key = w.at === 'other' && w.machines.other ? 'other' : 'home';
   const machine = w.machines[key]!;
   if (kind === 'power') {
-    machine.editor.buffers = {};
+    machine.editor = { open: null, buffers: {} };
     w.flags.drillNote = '编辑器重新打开，恢复了上一次保存的文件。';
   } else if (kind === 'disk') {
     const fresh = newMachine('home', '新电脑');
@@ -177,18 +189,25 @@ export function itemOutcome(item: DrillItem, after: World, kind: DrillKind): Dri
   const m = activeMachine(after);
   const repo = m.repo;
   const access = after.remote.visibility === 'public' || after.remote.friendAccess;
-  const remoteBranches = Object.keys(after.remote.branches);
-  const unionRepo = (): RepoState => ({ ...emptyRepo(), initialized: true, commits: { ...(repo?.commits ?? {}), ...after.remote.commits } });
-  const onRemote = (id: string) => after.remote.exists && remoteBranches.some((b) => reachable(unionRepo(), after.remote.branches[b]).has(id));
+  if (item.id === 'none') return { survived: null, note: '没有可比较的内容，请先准备好项目再试。' };
   switch (item.kind) {
     case 'buffer':
       return { survived: false, note: kind === 'disk' ? '丢了：它从未写进硬盘，更不会出现在别的电脑。' : '丢了：只在编辑器里，重启后消失。文件里仍是上一次保存的版本。' };
     case 'file': {
-      if (kind === 'power') return { survived: true, note: '还在：已经写进电脑的文件。没存档不等于断电就丢。' };
-      if (kind === 'ai') return { survived: false, note: '恢复会用存档里的文件覆盖工作台，未存档的修改会丢。可以先为它们创建存档。' };
-      const cur = repo?.worktree[item.path ?? ''] ?? '';
-      const same = remoteBranches.some((b) => (after.remote.commits[after.remote.branches[b]]?.files[item.path ?? ''] ?? undefined) === cur);
-      return same ? { survived: true, note: '回来了：云端某个存档里正好有相同内容。' } : { survived: false, note: '丢不了找回：没有存档，云端没有这份内容。' };
+      if (kind === 'ai') return { survived: false, note: '恢复会用存档里的文件覆盖工作台，未存档的修改会丢。' };
+      const path = item.path!;
+      if (kind === 'power') {
+        const recovered = item.staged ? repo?.index : repo?.worktree;
+        return recovered && recovered[path] === item.original
+          ? { survived: true, note: item.staged ? '还在：准备区也保存在硬盘上。' : '还在：改动已经写进电脑的文件。' }
+          : { survived: false, note: '重启后没有找到这次改动。' };
+      }
+      if (item.original === undefined) return { survived: false, note: '未提交的删除操作没有记录在云端。' };
+      // 只检查换机后实际取回的历史，并用题目中的事前内容做比较。
+      const match = Object.values(repo?.commits ?? {}).find((c) => c.files[path] === item.original);
+      return match
+        ? { survived: true, note: `能从存档 ${fmt(match)} 找到相同内容。准备区和未提交状态本身不会跟过来。` }
+        : { survived: false, note: '取回的存档中没有这次改动。能看到同名文件，也可能只是旧版。' };
     }
     case 'untracked':
       return kind === 'power' ? { survived: true, note: '还在：文件已写入磁盘。' } : { survived: false, note: '没回来：未跟踪文件不在任何存档里，Clone 不会带上它。' };
@@ -207,11 +226,12 @@ export function itemOutcome(item: DrillItem, after: World, kind: DrillKind): Dri
         if (!c) return { survived: false, note: '找不到这个存档。' };
         if (r === 'pass') return { survived: true, note: `可用：${fmt(c)} 的内容有测试通过记录。恢复后运行应用，添加、完成、删除都正常。` };
         if (r === 'fail') return { survived: false, note: `不可用：${fmt(c)} 有测试失败记录。` };
-        return { survived: false, note: `不确定：${fmt(c)} 没有测试记录，不能默认它可用。` };
+        return { survived: null, note: `不确定：${fmt(c)} 没有测试记录，不能默认它可用。` };
       }
-      return onRemote(item.commitId) && access
+      const uploaded = remoteHasCommit(after, item.commitId);
+      return uploaded && access
         ? { survived: true, note: '能看到：它在云端路线里，朋友有访问权限。' }
-        : { survived: false, note: !access && onRemote(item.commitId) ? '看不到：朋友没有这个私有项目的访问权限（即使已上传）。' : '看不到：它没有上传到云端。' };
+        : { survived: false, note: !access && uploaded ? '看不到：朋友没有这个私有项目的访问权限（即使已上传）。' : '看不到：它没有上传到云端。' };
     }
     case 'todo':
       return kind === 'power' ? { survived: true, note: '还在：待办存在这台电脑的浏览器里。' } : kind === 'friend' ? { survived: false, note: '看不到：待办只存在你的浏览器里，不在项目文件里。' } : { survived: false, note: '丢了：待办数据只存在那台电脑的浏览器里，和 GitHub 无关。' };
@@ -222,11 +242,13 @@ export function itemOutcome(item: DrillItem, after: World, kind: DrillKind): Dri
       const branch = item.branch ?? 'main';
       const fb = fr?.branches[branch];
       const fc = fb ? fr?.commits[fb] : null;
-      const actual = after.remote.branches[branch];
-      const latest = !!actual && fb === actual;
       if (!fr) return { survived: false, note: '朋友电脑上还没有这个项目。' };
       if (!fc) return { survived: false, note: `朋友电脑上没有「${branch}」这条路线。` };
-      return latest ? { survived: true, note: `已是最新：朋友电脑上的「${branch}」是 ${fmt(fc)}，与云端一致。` } : { survived: false, note: `没更新：朋友电脑上的「${branch}」是 ${fmt(fc)}，云端已是 ${actual ? fmt(after.remote.commits[actual]) : '（空）'}。他需要 Pull。` };
+      const contains = !!item.commitId && reachable(fr, fb!).has(item.commitId);
+      return {
+        survived: contains,
+        note: `朋友的「${branch}」当前是 ${fmt(fc)}，这条路线的历史里${contains ? '包含' : '没有'}你问的存档。`,
+      };
     }
     default:
       return { survived: false, note: '' };

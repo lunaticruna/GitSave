@@ -22,14 +22,15 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:4173',
     browserName: 'chromium',
-    channel: pickChannel(),
+    channel: process.env.PW_EXECUTABLE_PATH ? undefined : pickChannel(),
+    launchOptions: { executablePath: process.env.PW_EXECUTABLE_PATH },
     headless: true,
     viewport: { width: 1366, height: 768 },
     trace: 'retain-on-failure',
     locale: 'zh-CN',
   },
   webServer: {
-    command: 'npm run build && npm run preview -- --port 4173 --strictPort',
+    command: 'npm run build && npm run preview -- --host 127.0.0.1 --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173',
     // 每次都重新构建并启动，避免拿到旧的 dist
     reuseExistingServer: false,

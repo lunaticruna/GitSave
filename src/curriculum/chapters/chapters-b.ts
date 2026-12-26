@@ -45,13 +45,12 @@ export const CH05: ChapterDef = {
     {
       id: 's1', title: 'AI 说“我已经提交啦”', objective: '谁有新东西？谁需要它？→ Push',
       dialogue: [
-        { who: 'ai', text: '我已经提交啦！标题改成了「我的小计划」！' },
-        { who: 'friend', text: '我打开 GitHub 看了，还是老样子啊？' },
+        { who: 'friend', text: '你说 AI 把标题改成了「我的小计划」，可我打开 GitHub 怎么还是老样子？' },
       ],
       setup: (w) => {
-        commitAll(w, w.machines.home, '标题改为我的小计划', 'ai', buildProject({ dark: true, title: '我的小计划' }));
+        commitAll(w, w.machines.home, '标题改为我的小计划', 'ai', buildProject({ dark: true, title: '我的小计划', keepInput: true }));
       },
-      question: { id: 'ch05q1', prompt: '谁有新东西？谁需要它？', options: ['我的电脑有新东西，朋友需要它', '朋友有新东西，我需要它'], answer: 0, explain: '电脑有三个存档，云端只有两个。新东西在你这边。' },
+      question: { id: 'ch05q1', prompt: '谁有新东西？谁需要它？', options: ['我的电脑有新东西，朋友需要它', '朋友有新东西，我需要它'], answer: 0, explain: '刚开始时，电脑有三个存档，云端只有两个。新东西在你这边。' },
       task: '在存档管理器选一个动作：向上「上传」（Push origin）还是向下「取回」（Pull origin）？让朋友能看到 #3。',
       hints: ['看存档管理器顶部的方向提示：↑1 表示有 1 个存档待上传', '云端在上、电脑在下：新东西在电脑里 → 向上送', '点「Push origin」'],
       open: ['git'],
@@ -59,15 +58,17 @@ export const CH05: ChapterDef = {
       wrong: [{ when: C.pull(), text: '取回（Pull）之后什么都没变：云端暂时没有新内容，朋友依然看不到。新东西在你这边，应该向上送。' }],
       concepts: ['push'],
       animation: 'push',
-      success: '#3 的副本向上送到云端路线，电脑里原件仍在。程序员把这步叫 Push。',
+      success: '你把 #3 的副本推到了 GitHub（Push）。朋友打开网页就能看到，朋友的电脑还在 #2，要等他自己取回。',
     },
     {
       id: 's2', title: '朋友上传了修复', objective: '向下获取并整合 → Pull',
-      dialogue: [{ who: 'friend', text: '我上传了一个修复，你那边还是旧版吧？' }],
+      dialogue: [{ who: 'friend', text: '之前添加任务后，输入框里的字一直留着。我修好了，已经上传。' }],
       setup: (w) => {
-        friendCommitAndPush(w, '修复添加按钮', (cur) => ({ ...cur, 'app.js': cur['app.js'] + '\n// fix: 添加后清空输入框\n' }));
+        friendCommitAndPush(w, '添加后清空输入框', (cur) => ({
+          ...cur, 'app.js': cur['app.js'].replace('  addTodo(text);', "  addTodo(text);\n  input.value = '';"),
+        }));
       },
-      question: { id: 'ch05q2', prompt: '谁有新东西？谁需要它？', options: ['朋友有新东西，我需要它', '我有新东西，朋友需要它'], answer: 0, explain: '云端比你多一个存档。新东西在云端。' },
+      question: { id: 'ch05q2', prompt: '谁有新东西？谁需要它？', options: ['朋友有新东西，我需要它', '我有新东西，朋友需要它'], answer: 0, explain: '朋友刚上传时，云端比你的电脑多一个存档。' },
       task: '做一个动作，让电脑拿到修复：先试试方向，看看结果。',
       hints: ['先点 Fetch origin 看看 ↑↓ 数字', '↓1 表示云端有 1 条新记录待取回', '点「Pull origin」'],
       open: ['git'],
@@ -75,7 +76,7 @@ export const CH05: ChapterDef = {
       wrong: [{ when: C.push(MAIN, false), text: '推送被拒绝：云端有你没有的新记录。这不是出错，是 Git 在保护朋友的成果。先取回（Pull）。' }],
       concepts: ['pull'],
       animation: 'pull',
-      success: '先检查云端，再整合到当前路线：Pull。预览里运行的应用已经是修复后的版本。',
+      success: '先检查云端，再整合到当前路线：Pull。点「运行应用」，试试添加任务。输入框现在会自动清空。',
     },
     {
       id: 's3', title: '只想看看朋友做了什么', objective: 'Fetch 只更新“上次查到的云端情况”',
@@ -84,13 +85,16 @@ export const CH05: ChapterDef = {
         { who: 'ai', text: '想看看朋友做了什么，但先不动我们的应用？' },
       ],
       setup: (w) => {
-        friendCommitAndPush(w, '调整样式', (cur) => ({ ...cur, 'style.css': cur['style.css'] + '\n/* friend: 精简间距 */\n' }));
+        friendCommitAndPush(w, '缩小任务行间距', (cur) => ({
+          ...cur, 'style.css': cur['style.css'].replace('padding: 10px 0;', 'padding: 6px 0;'),
+        }));
       },
       task: '执行「只检查云端」（Fetch origin），然后打开停电侧栏，看“上次检查”的变化。',
       hints: ['存档管理器 → Fetch origin', '点左上角 ⚡', '看「朋友能看到吗」一段里的“上次检查时”'],
       open: ['git'],
       track: T.all(T.when(C.fetch(), T.set('s3fetch')), T.when(C.blackout(), T.set('sawBlackout'))),
       done: (w) => !!w.flags.s3fetch && w.flags.sawBlackout === true && (activeMachine(w).repo?.tracking['origin/main'] ?? '') !== (activeMachine(w).repo?.branches[MAIN] ?? ''),
+      wrong: [{ when: C.pull('ff'), text: '应用也一起更新了。点「回到上一步」撤销这次取回，再选「只检查云端」。' }],
       success: '已查到新记录：origin/main 指向新存档，但你的 main 和工作台没变，运行效果也没变。',
       concepts: ['fetch', 'tracking'],
       animation: 'fetch',
@@ -99,27 +103,37 @@ export const CH05: ChapterDef = {
       id: 's4', title: '双方各自改了不同文件', objective: '推送被拒 → 先整合、测试、再推送',
       dialogue: [
         { who: 'ai', text: '我在 README 加了一段说明，提交了。' },
-        { who: 'friend', text: '我也推了一个，改了 app.js。' },
+        { who: 'friend', text: '我也改了 app.js。点「添加」后光标会回到输入框，可以接着打字。' },
       ],
       setup: (w) => {
         const m = w.machines.home;
         commitAll(w, m, 'README 增加说明', 'ai', { ...m.repo!.worktree, 'README.md': m.repo!.worktree['README.md'] + '\n## 协作\n改动前先 Pull。\n' });
-        friendCommitAndPush(w, 'app.js 增加注释', (cur) => ({ ...cur, 'app.js': cur['app.js'] + '\n// friend: 注释\n' }));
+        friendCommitAndPush(w, '添加完成后焦点回到输入框', (cur) => ({
+          ...cur, 'app.js': cur['app.js'].replace("  input.value = '';", "  input.value = '';\n  input.focus();"),
+        }));
       },
-      task: '先试着 Push origin → 被拒绝后，打开历史图看“共同起点”和两边的新记录 → Pull origin 整合 → 运行应用测试 → 再 Push。',
+      task: '先试着 Push origin → 被拒绝后，打开历史图看“共同起点”和两边的新记录 → Pull origin 整合 → 运行应用，添加、完成、删除各做一次 → 再 Push。',
       hints: ['先 Push，看看拒绝的原因', '历史图里 origin/main 和 main 从同一个节点分叉', 'Pull 之后会多一个汇合点；运行应用做一次完整测试，再 Push'],
-      open: ['git', 'history'],
-      track: T.all(T.when(C.push(MAIN, false), T.set('s4rejected')), T.when(C.or(C.mergeAny('merge'), C.pull('merge')), T.set('s4merged'))),
-      done: (w, e) => !!w.flags.s4rejected && !!w.flags.s4merged && e.type === 'push' && e.ok,
-      wrong: [{ when: C.push(MAIN, false), text: '推送被拒绝：朋友的新记录在云端，你们从共同起点分叉了。先 Pull 整合，测试通过后再 Push。' }],
+      open: ['git', 'preview', 'history'],
+      track: T.when(C.pull('merge'), T.set('s4merged')),
+      // 可以先整合再推送。提前推送后，允许补测同一存档，无需制造改动重推。
+      done: (w, e) => {
+        const r = activeMachine(w).repo!;
+        return !!w.flags.s4merged && r.HEAD === MAIN && r.branches[MAIN] === w.remote.branches[MAIN]
+          && (C.push(MAIN)(w, e) || C.test()(w, e)) && C.headTestedPass()(w, e);
+      },
+      wrong: [
+        { when: C.push(MAIN, false), text: '推送被拒绝：朋友的新记录在云端，你们从共同起点分叉了。先 Pull 整合，测试通过后再 Push。' },
+        { when: C.push(MAIN), text: '已经上传。现在点「运行应用」，添加、完成、删除各做一次，补测上传的这个版本。' },
+      ],
       concepts: ['merge', 'ff'],
       animation: 'merge',
-      success: '整合后多了一个汇合点；测试通过，再 Push 就成功了。这里默认采用合并策略，其他配置可能不同（例如 rebase）。',
+      success: '合并产生了一个汇合点。现在上传的这一版也通过了测试。这里默认采用合并策略，其他配置可能不同（例如 rebase）。',
     },
     {
       id: 's5', title: '口诀与复练', objective: '随机场景复练，不依赖固定选项位置',
       dialogue: [{ who: 'guide', text: '口诀：我改好了，推上去。别人改了，拉回来。只想看看，先检查。' }],
-      task: '复练：下面会随机出现场景，选出正确的动作。答对 2 次即可；答错会告诉你实际会发生什么。',
+      task: '复练：下面会随机出现场景，选出正确的动作。答对两道不同的题就过关。选完会告诉你原因。',
       hints: ['先问自己：谁有新东西？', '新东西在我这边 → Push；在云端 → Pull；只想看看 → Fetch', '认真读每个场景的第一句话'],
       syncDrill: 2,
       done: C.scenarioDone(2),
@@ -147,8 +161,8 @@ export const CH06: ChapterDef = {
         { who: 'friend', text: '深色模式能不能先在别处试？别动正式版。' },
         { who: 'guide', text: '从可用的 main 创建一条实验路线 feature/dark-mode（Branch）。' },
       ],
-      task: '存档管理器 → Branch → New branch，名字填 feature/dark-mode。',
-      hints: ['存档管理器顶部 Current Branch 下拉 → New branch', '名字输入 feature/dark-mode', '创建后打开历史图，看两枚标记指向同一个存档'],
+      task: '打开存档管理器顶部的「Current Branch: main」，在「新建路线」里输入 feature/dark-mode，再点加号。',
+      hints: ['存档管理器顶部 Current Branch 下拉 → 新建路线', '名字输入 feature/dark-mode', '创建后打开历史图，看两枚标记指向同一个存档'],
       open: ['git', 'history'],
       done: C.branch('feature/dark-mode'),
       concepts: ['branch', 'head'],
@@ -161,7 +175,13 @@ export const CH06: ChapterDef = {
       task: '在聊天里点「🌙 请添加深色模式」，然后勾选改动、说明写「增加深色模式」、创建存档。',
       hints: ['聊天 → 🌙 请添加深色模式', '存档管理器勾选 3 个文件', '说明写「增加深色模式」，点创建存档'],
       open: ['chat', 'git'],
-      done: C.commit((w) => w.machines.home.repo?.HEAD === 'feature/dark-mode'),
+      done: C.commit((w, e) => {
+        const r = w.machines.home.repo!;
+        const files = r.commits[e.id].files;
+        return r.HEAD === 'feature/dark-mode' && files['index.html']?.includes('id="theme-btn"')
+          && files['app.js']?.includes('themeBtn.addEventListener') && files['style.css']?.includes('body.dark');
+      }),
+      wrong: [{ when: C.commit(), text: '实验路线需要网页、样式和脚本这三份改动。切到 feature/dark-mode，把缺的文件也存下来。' }],
       success: '实验路线前进了一步，main 还停在原处。',
     },
     {
@@ -170,7 +190,7 @@ export const CH06: ChapterDef = {
       task: '切换到 main，运行一次应用；再切回 feature/dark-mode，再运行一次。',
       hints: ['Current Branch 下拉切换到 main', '点 ▶ 运行应用：没有深色按钮', '再切回 feature/dark-mode 运行：按钮回来了'],
       track: T.ranOnBranch(),
-      done: (w) => ['main', 'feature/dark-mode'].every((b) => String(w.flags.ranOn ?? '').split(',').includes(b)),
+      done: (w) => activeMachine(w).repo?.HEAD === 'feature/dark-mode' && ['main', 'feature/dark-mode'].every((b) => String(w.flags.ranOn ?? '').split(',').includes(b)),
       concepts: ['switch'],
       success: '切换路线会更新工作台：main 上没有深色按钮，feature/dark-mode 上有。',
     },
@@ -185,7 +205,7 @@ export const CH06: ChapterDef = {
     {
       id: 's5', title: '朋友看两条路线', objective: '云端有功能分支 ≠ 正式版有该功能',
       dialogue: [{ who: 'friend', text: '网页上我能切到 feature/dark-mode 吗？' }],
-      task: '打开 GitHub 网页，把分支切到 feature/dark-mode 看看文件；再切回 main。',
+      task: '打开 GitHub 网页，把分支切到 feature/dark-mode 看看文件，和刚才的 main 对比。',
       hints: ['任务栏 → GitHub 网页', '左上角的分支切换器选 feature/dark-mode', 'index.html 里有 theme-btn；切回 main 就没有了'],
       open: ['github'],
       done: C.web('switchBranch', 'feature/dark-mode'),
@@ -380,7 +400,7 @@ export const CH09: ChapterDef = {
       id: 's1', title: '开一条功能路线', objective: '在单独路线实现委托',
       dialogue: [{ who: 'friend', text: '委托单 #1 给你了！记得在单独路线上做。' }],
       task: '从 main 新建路线 feature/filter。',
-      hints: ['Current Branch → New branch', '名字 feature/filter', '确认当前在 main 上再新建'],
+      hints: ['Current Branch → 新建路线', '名字 feature/filter', '确认当前在 main 上再新建'],
       open: ['git'],
       done: C.branch('feature/filter'),
     },
@@ -445,8 +465,11 @@ export const CH09: ChapterDef = {
       task: '打开停电侧栏看“朋友能看到吗”一段；然后切换到 main，Pull origin。',
       hints: ['点 ⚡ → 朋友能看到吗', '存档管理器切到 main', 'Pull origin；历史图里 main 前进了'],
       open: ['git'],
-      track: T.when(C.blackout(), T.set('s9blackout')),
-      done: (w, e) => !!w.flags.s9blackout && !!w.flags['answered:ch09q'] && e.type === 'pull' && (e.result === 'ff' || e.result === 'merge') && w.machines.home.repo?.HEAD === MAIN,
+      track: T.all(
+        T.when(C.blackout(), T.set('s9blackout')),
+        T.when(C.and(C.onBranch(MAIN), C.or(C.pull('ff'), C.pull('merge'))), T.set('s9pulled')),
+      ),
+      done: C.and(C.flag('s9blackout'), C.flag('answered:ch09q'), C.flag('s9pulled'), C.onBranch(MAIN)),
       summary: 'Pull 把别人的更新带到我的电脑；Pull Request 是请维护者验收我的成果。审查发现问题 → 修复 → 推同一条路线 → PR 自动更新。下一章：同一个地方，听谁的？',
     },
   ],

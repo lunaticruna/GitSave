@@ -69,7 +69,10 @@ test('刷新恢复进度；小屏可切换窗口并保留方向提示；减弱�
   await expect(page.getByRole('button', { name: '进入下一步' })).toBeVisible();
   await page.setViewportSize({ width: 820, height: 600 });
   await expect(page.getByRole('tablist', { name: '切换窗口' })).toBeVisible();
-  // 小屏仍保留方向提示：工作台 → 准备区 → 本地历史 ⇅ 云端
+  await expect(page.getByRole('button', { name: /上次查到的云端/ })).toHaveCount(0);
+  await page.getByRole('navigation').getByRole('button', { name: '章节地图' }).click();
+  await page.getByTestId('chapter-ch05').click();
+  // 学到同步时，小屏仍保留方向提示：工作台 → 准备区 → 本地历史 ⇅ 云端
   for (const name of [/工作台/, /准备区/, /本地历史/, /上次查到的云端/, /GitHub 云端/]) await expect(page.getByRole('button', { name }).first()).toBeVisible();
   await page.getByRole('button', { name: '设置' }).click();
   await page.getByTestId('reduce-motion').check();

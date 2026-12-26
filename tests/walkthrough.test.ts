@@ -65,7 +65,7 @@ describe('全章节通关', () => {
     preview('complete');
     preview('delete');
     go();
-    edit('index.html', (c) => c.replace('待办清单', '我的作品'));
+    edit('index.html', (c) => c.replace('>待办清单</h1>', '>我的作品</h1>'));
     go();
     g().answer('p4', 0);
     g().toggleSidebar(true, 'power');
@@ -103,8 +103,8 @@ describe('全章节通关', () => {
 
   it('02 给今天的成果留个存档', () => {
     enter(2);
-    edit('style.css', (c) => c + '\n/* a */');
-    edit('style.css', (c) => c + '\n/* b */');
+    edit('style.css', (c) => c.replace('#fffaf0', '#eef5ff'));
+    edit('style.css', (c) => c.replace('#eef5ff', '#ddffed'));
     go();
     stageAll();
     g().commit('可以添加和删除任务了');
@@ -118,6 +118,22 @@ describe('全章节通关', () => {
     g().answer('ch02q', 1);
     go();
     expect(g().ui.modal).toBe('complete');
+  });
+
+  it('02 从只保存一份 CSS 到补齐应用，无须重开', () => {
+    enter(2);
+    edit('style.css', (c) => c + '\n/* 只加注释 */');
+    edit('style.css', (c) => c.replace('#fffaf0', '#eef5ff'));
+    g().saveFile();
+    expect(g().progress.stepDone).toBe(false);
+    edit('style.css', (c) => c.replace('#eef5ff', '#ddffed'));
+    go();
+    g().stage(['style.css']);
+    g().commit('只提交一部分');
+    expect(g().progress.stepDone).toBe(false);
+    g().stage(['index.html', 'app.js']);
+    g().commit('补上网页和脚本');
+    expect(g().progress.stepDone).toBe(true);
   });
 
   it('03 AI 还顺手改了什么', () => {
@@ -181,10 +197,36 @@ describe('全章节通关', () => {
     fullTest();
     g().push();
     go();
-    g().syncDrillAnswer(true, 'push');
-    g().syncDrillAnswer(true, 'pull');
+    g().syncDrillAnswer(true, 'push', 0);
+    g().syncDrillAnswer(true, 'push', 0);
+    expect(g().world.flags.scenarioOk).toBe(1);
+    expect(g().progress.stepDone).toBe(false);
+    g().syncDrillAnswer(true, 'pull', 1);
     go();
     expect(g().ui.modal).toBe('complete');
+  });
+
+  it('05 先推送不能跳过测试，补测同一存档可以继续', () => {
+    enter(5);
+    g().push();
+    go();
+    const repo = () => g().world.machines.home.repo!;
+    expect(repo().worktree['app.js']).not.toContain("input.value = ''");
+    g().pull();
+    expect(repo().worktree['app.js']).toContain("input.value = ''");
+    go();
+    const css = repo().worktree['style.css'];
+    g().fetch();
+    expect(repo().worktree['style.css']).toBe(css);
+    g().toggleSidebar(true);
+    go();
+    g().push();
+    g().pull();
+    expect(repo().worktree['style.css']).not.toBe(css);
+    g().push();
+    expect(g().progress.stepDone).toBe(false);
+    fullTest();
+    expect(g().progress.stepDone).toBe(true);
   });
 
   it('06 放心试，别动正式版', () => {
@@ -368,8 +410,8 @@ describe('全章节通关', () => {
     go();
     g().answer('ch12q1', 0);
     go();
-    g().answer('ch12q2', 1);
     g().openWindow('history');
+    g().answer('ch12q2', 1);
     go();
     expect(g().ui.modal).toBe('complete');
   });
@@ -391,6 +433,35 @@ describe('全章节通关', () => {
     expect(r.worktree['.env.local']).toBeTruthy();
     expect(headCommit(r)!.files['.env.local']).toBeUndefined();
     expect(g().ui.modal).toBe('complete');
+  });
+
+  it('13 忽略规则末尾没有换行，剧情也不能把 .env 拼成别的文件名', () => {
+    enter(13);
+    g().aiRequest('env-demo');
+    g().viewDiff('.env');
+    go();
+    edit('.gitignore', (c) => c + '.env');
+    g().stage(['.gitignore']);
+    g().commit('只提交规则');
+    expect(g().progress.stepDone).toBe(false);
+    g().stage(['app.js']);
+    g().commit('补上脚本');
+    go();
+    const repo = g().world.machines.home.repo!;
+    expect(changes(repo).ignored.map((s) => s.path)).toContain('.env');
+    expect(headCommit(repo)!.files['.env']).toBeUndefined();
+    expect(headCommit(repo)!.files['.env.local']).toBeTruthy();
+  });
+
+  it('毕业前误点 AI 不应在空电脑上生成半份工程，仍可正常取得项目', () => {
+    enter(14);
+    g().aiRequest('clear-done-v1');
+    g().aiRequest('explain-status');
+    expect(g().world.machines.other?.repo).toBeNull();
+    expect(g().progress.checkpoints).toEqual([]);
+    g().cloneRemoteRepo();
+    g().run();
+    expect(g().progress.checkpoints).toContain('g1');
   });
 
   it('毕业挑战 · 今天你负责（含两次随机暂停）', () => {

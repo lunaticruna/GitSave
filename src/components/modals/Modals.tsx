@@ -40,6 +40,9 @@ function Modal({ children, title, wide, testId, onClose }: { children: React.Rea
 export function ChapterMap() {
   const progress = useGame((s) => s.progress);
   const enter = useGame((s) => s.enterChapter);
+  const paused = useGame((s) => s.storySession);
+  const inStory = useGame((s) => s.mode === 'story');
+  const resumeStory = useGame((s) => s.resumeStory);
   const startScenario = useGame((s) => s.startScenario);
   const drillStart = useGame((s) => s.drillStart);
   const closeModal = useGame((s) => s.closeModal);
@@ -48,6 +51,11 @@ export function ChapterMap() {
   const completed = new Set(progress.completed);
   return (
     <Modal title="章节地图" wide testId="modal-map">
+      {paused && (
+        <button type="button" className="btn btn-primary mb-3" data-testid="resume-story" onClick={resumeStory}>
+          <Play size={13} /> 继续剧情 · {CHAPTERS[paused.progress.chapter].title} · 第 {paused.progress.step + 1} 步
+        </button>
+      )}
       <div className="mb-3 flex gap-1" role="tablist">
         {(['story', 'sandbox', 'drill'] as const).map((t) => (
           <button key={t} type="button" role="tab" aria-selected={tab === t} className={`btn btn-sm ${tab === t ? 'btn-primary' : ''}`} onClick={() => setTab(t)} data-testid={`map-tab-${t}`}>
@@ -63,7 +71,7 @@ export function ChapterMap() {
             const visited = i === 0 || completed.has(CHAPTERS[i - 1].id) || current || completed.has(ch.id);
             return (
               <li key={ch.id}>
-                <button type="button" className={`card flex w-full items-center gap-2 px-3 py-2 text-left ${current ? 'border-accent bg-accent-soft/40' : 'hover:border-accent/60'}`} onClick={() => { enter(i); closeModal(); }} data-testid={`chapter-${ch.id}`} data-status={done ? 'done' : current ? 'current' : visited ? 'open' : 'preview'}>
+                <button type="button" className={`card flex w-full items-center gap-2 px-3 py-2 text-left ${current ? 'border-accent bg-accent-soft/40' : 'hover:border-accent/60'}`} onClick={() => { if (current && paused) resumeStory(); else if (current && inStory) closeModal(); else enter(i); }} data-testid={`chapter-${ch.id}`} data-status={done ? 'done' : current ? 'current' : visited ? 'open' : 'preview'}>
                   <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${done ? 'bg-olive text-white' : current ? 'bg-accent text-white' : 'bg-paper-2 text-ink-2'}`}>{done ? <Check size={14} /> : i === 0 ? '序' : i === 14 ? '🎓' : String(i).padStart(2, '0')}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-[13px] font-semibold">
@@ -105,7 +113,7 @@ export function ChapterMap() {
           </button>
           <div className="grid grid-cols-2 gap-1.5">
             {DRILL_KINDS.map((k) => (
-              <button key={k} type="button" className="card px-3 py-2 text-left hover:border-accent/60" onClick={() => { openWindow('preview'); drillStart(k); closeModal(); }} data-testid={`map-drill-${k}`}>
+              <button key={k} type="button" className="card px-3 py-2 text-left hover:border-accent/60" onClick={() => { drillStart(k); openWindow('preview'); closeModal(); }} data-testid={`map-drill-${k}`}>
                 <div className="text-[13px] font-semibold">{DRILL_INFO[k].short}</div>
                 <div className="text-[11.5px] text-ink-2">{DRILL_INFO[k].title}</div>
               </button>
